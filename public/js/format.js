@@ -58,6 +58,33 @@ export function parseMoney(text) {
   return dec ? null : Number(whole);
 }
 
+const OPERATOR = /[+\-−*x×/:]/i;
+export const isSum = (text) => /\d/.test(text) && OPERATOR.test(text);
+
+/** Như parseMoney, thêm phép tính đơn giản: "35+20", "3x15k", "120k/4". Nhân chia trước, dấu thừa ở cuối được bỏ qua. */
+export function calcMoney(text) {
+  const parts = String(text).trim().replace(/[+\-−*x×/:]\s*$/i, '').split(/([+\-−*x×/:])/i);
+  if (parts.length === 1) return parseMoney(parts[0]);
+  const factor = (p) => parseMoney(p) ?? (/^\s*\d+[.,]\d+\s*$/.test(p) ? Number(p.trim().replace(',', '.')) : null);
+  let total = 0;
+  let sign = 1;
+  for (let i = 0; i < parts.length; i++) {
+    const alone = !/[*x×/:]/i.test(parts[i + 1] || '');
+    let value = alone ? parseMoney(parts[i]) : factor(parts[i]);
+    if (value === null) return null;
+    for (i++; /[*x×/:]/i.test(parts[i] || ''); i += 2) {
+      const by = factor(parts[i + 1]);
+      const divide = /[/:]/.test(parts[i]);
+      if (by === null || (divide && !by)) return null;
+      value = divide ? value / by : value * by;
+    }
+    total += sign * value;
+    sign = parts[i] === '+' ? 1 : -1;
+  }
+  total = Math.round(total);
+  return total < 0 || !Number.isFinite(total) ? null : total;
+}
+
 /* ---------- Ngày tháng (theo giờ máy, không dùng UTC) ---------- */
 const pad = (n) => String(n).padStart(2, '0');
 export const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -67,6 +94,8 @@ export function dayOffset(n) {
   d.setDate(d.getDate() + n);
   return iso(d);
 }
+/** Cộng n ngày vào một ngày YYYY-MM-DD. */
+export const shiftDate = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 export const thisMonth = () => today().slice(0, 7);
 export const isMonth = (m) => typeof m === 'string' && /^((19|20)[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(m);
 export function isDate(d) {
@@ -99,9 +128,11 @@ const DOW = {
   vi: ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'],
   en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
 };
-export function dayLabel(d) {
-  if (d === today()) return `${t('Hôm nay')}, ${dateText(d)}`;
-  if (d === dayOffset(-1)) return `${t('Hôm qua')}, ${dateText(d)}`;
+/** "Hôm nay", "Hôm qua" hoặc tên thứ. */
+export function dayName(d) {
+  if (d === today()) return t('Hôm nay');
+  if (d === dayOffset(-1)) return t('Hôm qua');
   const [y, m, day] = d.split('-').map(Number);
-  return `${DOW[settings.lang][new Date(y, m - 1, day).getDay()]}, ${dateText(d)}`;
+  return DOW[settings.lang][new Date(y, m - 1, day).getDay()];
 }
+export const dayLabel = (d) => `${dayName(d)}, ${dateText(d)}`;

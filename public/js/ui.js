@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { MAX_AMOUNT, addMonths, canon, isMonth, monthName, monthOption, num, parseMoney, spell, symbol, thisMonth } from './format.js';
+import { MAX_AMOUNT, addMonths, calcMoney, canon, isMonth, isSum, money, monthName, monthOption, num, parseMoney, spell, symbol, thisMonth } from './format.js';
 import { t } from './i18n.js';
 
 let seq = 0;
@@ -202,12 +202,13 @@ export function moneyInput(value, props = {}) {
   const read = h('p', { class: 'money-read' });
   const input = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: '0', class: 'money', ...props });
   const sync = () => {
-    const n = parseMoney(input.value);
-    read.textContent = n ? spell(n) : t('Gõ tắt được: 50k, 1,5tr');
+    const n = calcMoney(input.value);
+    read.textContent = !n ? t('Gõ tắt được: 50k, 1,5tr, 35k+20k') : isSum(input.value) ? `= ${money(n)}` : spell(n);
   };
   const set = (n) => { input.value = n === null || n === undefined ? '' : num(n); sync(); };
 
   input.addEventListener('input', (e) => {
+    if (isSum(input.value)) { sync(); return; } // đang gõ phép tính: để nguyên, rời ô mới tính
     // Mọi suy luận làm trên dạng chuẩn (chấm = ngàn, phẩy = thập phân), xem canon() trong format.js.
     let raw = canon(input.value);
     const caret = input.selectionStart;
@@ -227,20 +228,28 @@ export function moneyInput(value, props = {}) {
     while (pos > 0 && right > 0) if (/\d/.test(input.value[--pos])) right--;
     input.setSelectionRange(pos, pos);
   });
-  input.addEventListener('blur', () => { const n = parseMoney(input.value); if (n !== null) set(n); });
-  const zeros = button('+000', () => {
-    const n = parseMoney(input.value);
+  input.addEventListener('blur', () => { const n = calcMoney(input.value); if (n !== null) set(n); });
+  const zeros = button('000', () => {
+    const n = calcMoney(input.value);
     if (n && n * 1000 <= MAX_AMOUNT) set(n * 1000);
     input.focus();
   }, 'zeros', { 'aria-label': t('Thêm ba số 0') });
+  // Bàn phím số của điện thoại thường không có dấu cộng.
+  const plus = button('+', () => {
+    if (/\d\s*$/.test(input.value) || calcMoney(input.value)) input.value = `${input.value.trim()}+`;
+    sync();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, 'plus', { 'aria-label': t('Cộng thêm một số') });
   set(value);
   return {
     input, set,
-    control: h('div', {}, h('div', { class: 'money-row' }, input, h('span', { class: 'unit', 'aria-hidden': 'true' }, symbol()), zeros), read),
+    control: h('div', {}, h('div', { class: 'money-row' },
+      h('div', { class: 'money-box' }, input, h('span', { class: 'unit', 'aria-hidden': 'true' }, symbol())), plus, zeros), read),
     /** Trả { value } hoặc { error }. */
     read() {
       if (!input.value.trim()) return { error: t('Nhập số tiền.') };
-      const n = parseMoney(input.value);
+      const n = calcMoney(input.value);
       if (n === null) return { error: t('Số tiền chưa đúng. Ví dụ: 50.000, 50k hoặc 1,5tr.') };
       if (n <= 0) return { error: t('Số tiền phải là số nguyên lớn hơn 0.') };
       if (n > MAX_AMOUNT) return { error: t('Số tiền tối đa là {max}.', { max: num(MAX_AMOUNT) }) };

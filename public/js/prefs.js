@@ -18,9 +18,10 @@ export function paintShell() {
   lang.lang = other;
 }
 
-export function applySettings({ lang, currency, theme }) {
+export function applySettings({ lang, currency, theme, catOrder }) {
   if (lang) setSetting('lang', lang);
   if (currency) setSetting('currency', currency);
+  if (catOrder) setSetting('catOrder', catOrder);
   if (theme) window.sctTheme.set(theme);
   paintShell();
   window.dispatchEvent(new Event('data-changed'));

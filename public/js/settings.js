@@ -13,9 +13,12 @@ export const CURRENCIES = ['VND', 'USD', 'EUR', 'GBP', 'JPY', 'KRW', 'CNY', 'TWD
 
 const savedLang = readSetting('lang');
 const savedCurrency = readSetting('currency');
+const savedOrder = readSetting('catOrder');
 export const settings = {
   lang: Object.hasOwn(LANGS, savedLang ?? '') ? savedLang : 'vi',
   currency: CURRENCIES.includes(savedCurrency) ? savedCurrency : 'VND',
+  /** Thứ tự danh mục khi chọn: 'often' (hay dùng trước) hoặc 'fixed'. */
+  catOrder: savedOrder === 'fixed' ? 'fixed' : 'often',
 };
 export function setSetting(key, value) {
   settings[key] = value;

@@ -23,6 +23,7 @@ const ICONS = {
   trash: 'M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6',
   left: 'M12 5l-5 5 5 5',
   right: 'M8 5l5 5-5 5',
+  copy: 'M7 7h9v9H7zM13 7V4H4v9h3',
   edit: 'M4 16l.8-3.6L13 4.2 15.8 7l-8.2 8.2z',
   close: 'M5 5l10 10M15 5L5 15',
   ok: 'M4 10.6l4 4 8-9',

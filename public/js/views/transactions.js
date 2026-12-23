@@ -3,9 +3,10 @@ import { h } from '../dom.js';
 import { addMonths, isDate, money, monthRange, num, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { href } from '../nav.js';
+import { focusQuick } from '../quick.js';
 import { sampleButton } from '../sample.js';
 import { categoriesOf, loadCategories } from '../store.js';
-import { openTxForm } from '../txform.js';
+
 import { button, emptyState, errorState, field } from '../ui.js';
 import { dayGroups } from './rows.js';
 
@@ -96,7 +97,7 @@ export async function transactions(params, signal) {
     if (!res.total) {
       list.replaceChildren(KEYS.some((k) => f[k])
         ? emptyState(t('Không có giao dịch nào khớp'), t('Thử nới khoảng ngày hoặc bỏ bớt điều kiện lọc.'))
-        : emptyState(t('Chưa có giao dịch nào'), t('Nhấn N trên bàn phím để ghi nhanh ở bất kỳ màn hình nào.'), button(t('Ghi khoản đầu tiên'), () => openTxForm(), 'primary'), sampleButton()));
+        : emptyState(t('Chưa có giao dịch nào'), t('Gõ một dòng ở ô phía trên, ví dụ “cà phê 35k”, rồi nhấn Enter.'), button(t('Ghi khoản đầu tiên'), focusQuick, 'primary'), sampleButton()));
       return;
     }
     const step = (n, label, id) => button(label, async () => {

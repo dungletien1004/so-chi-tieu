@@ -3,6 +3,8 @@ import { h } from './dom.js';
 import { t } from './i18n.js';
 import { parseHash } from './nav.js';
 import { paintShell, wireShell } from './prefs.js';
+import { createQuickBar } from './quick.js';
+import { settings } from './settings.js';
 import { openTxForm } from './txform.js';
 import { button, closeAllDialogs, confirmDialog, errorState, toast } from './ui.js';
 import { budgets } from './views/budgets.js';
@@ -18,14 +20,32 @@ const ROUTES = {
   'danh-muc': [categories, 'Danh mục'],
   'du-lieu': [data, 'Dữ liệu'],
 };
+const QUICK = ['tong-quan', 'giao-dich'];
 const main = document.getElementById('main');
+const view = document.getElementById('view');
+const slot = document.getElementById('quick-slot');
+let bar = null;
+let barKey = '';
 let current = null;
 let ctl = null;
 
-async function show({ keepScroll = false } = {}) {
+/** Thanh nhập nhanh sống qua các lần dựng lại màn hình; chỉ tạo mới khi đổi ngôn ngữ hoặc tiền tệ. */
+function placeBar(route) {
+  slot.hidden = !QUICK.includes(route);
+  const key = `${settings.lang}/${settings.currency}`;
+  if (bar && key === barKey) return;
+  barKey = key;
+  bar = createQuickBar();
+  slot.replaceChildren(bar.el);
+}
+
+/** Vị trí của dòng giao dịch đang có tiêu điểm, để dòng đó bị xoá thì chuyển sang dòng kế. */
+const rowIndex = (el) => [...view.querySelectorAll('.tx')].indexOf(el?.closest('.tx'));
+
+async function show() {
   let { route, params } = parseHash();
   if (!ROUTES[route]) route = 'tong-quan';
-  const [view, title] = ROUTES[route];
+  const [render, title] = ROUTES[route];
   const moved = route !== current;
   ctl?.abort();
   const { signal } = (ctl = new AbortController());
@@ -34,15 +54,15 @@ async function show({ keepScroll = false } = {}) {
     if (a.getAttribute('href') === `#/${route}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   document.title = `${t(title)} | ${t('Sổ Chi Tiêu')}`;
-  main.setAttribute('aria-busy', 'true');
+  view.setAttribute('aria-busy', 'true');
   // Chỉ hiện "đang tải" khi thật sự chậm, để không nháy ở mỗi lần chuyển màn hình.
-  const slow = moved && setTimeout(() => main.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang mở…'))), 180);
+  const slow = moved && setTimeout(() => view.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang mở…'))), 180);
   const openNew = params.moi !== undefined;
   if (openNew) history.replaceState(null, '', `#/${route}`);
 
   let node;
   try {
-    node = await view(params, signal);
+    node = await render(params, signal);
   } catch (e) {
     if (signal.aborted) return;
     if (e.name !== 'ApiError') console.error(e);
@@ -52,24 +72,33 @@ async function show({ keepScroll = false } = {}) {
   }
   if (signal.aborted) return;
   const active = document.activeElement;
-  const focusId = main.contains(active) ? active.id : '';
+  const inView = view.contains(active);
+  const row = rowIndex(active);
+  const scroll = window.scrollY;
   const first = current === null;
-  main.replaceChildren(node);
-  main.removeAttribute('aria-busy');
+  view.replaceChildren(node);
+  view.removeAttribute('aria-busy');
   current = route;
+  placeBar(route);
+  bar.refresh();
   if (moved) {
-    if (!keepScroll) window.scrollTo(0, 0);
-    if (!first) main.querySelector('h1')?.focus({ preventScroll: true });
-  } else if (focusId || document.activeElement === document.body) {
-    // Dựng lại cùng màn hình: trả tiêu điểm về chỗ cũ, mất chỗ thì về tiêu đề.
-    (focusId && document.getElementById(focusId) || main.querySelector('h1'))?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    if (!first) view.querySelector('h1')?.focus({ preventScroll: true });
+  } else {
+    // Dựng lại cùng màn hình: giữ vị trí cuộn, trả tiêu điểm về chỗ cũ, rồi tới dòng kế, cuối cùng mới về tiêu đề.
+    window.scrollTo(0, scroll);
+    if (inView || document.activeElement === document.body) {
+      const rows = view.querySelectorAll('.tx-main');
+      (active.id && document.getElementById(active.id) || (row >= 0 && rows[Math.min(row, rows.length - 1)]) || view.querySelector('h1'))
+        ?.focus({ preventScroll: true });
+    }
   }
-  if (openNew) openTxForm();
+  if (openNew) openTxForm(null, { type: { chi: 'expense', thu: 'income' }[params.moi] });
 }
 
 function wire() {
   addEventListener('hashchange', () => { closeAllDialogs(); show(); });
-  addEventListener('data-changed', () => { if (api) show({ keepScroll: true }); });
+  addEventListener('data-changed', () => { bar?.outdated(); if (api) show(); });
   document.getElementById('add-tx').addEventListener('click', () => openTxForm());
   document.getElementById('skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
   addEventListener('keydown', (e) => {
@@ -82,14 +111,14 @@ function wire() {
 
 /* ---------- Khởi động ---------- */
 async function start(options) {
-  main.setAttribute('aria-busy', 'true');
+  view.setAttribute('aria-busy', 'true');
   try {
     if (await connect(options)) {
       await show();
       if (api.mode === 'local') serviceWorker();
       return;
     }
-    main.replaceChildren(errorState(
+    view.replaceChildren(errorState(
       new Error(t('Không kết nối được với máy chủ. Kiểm tra cửa sổ đang chạy Sổ Chi Tiêu còn mở không, rồi thử lại.')), () => start(),
       button(t('Dùng sổ riêng trong trình duyệt'), () => confirmDialog({
         title: t('Chuyển sang sổ trong trình duyệt?'),
@@ -98,9 +127,9 @@ async function start(options) {
       }).then((ok) => { if (ok) show(); }))));
   } catch (e) {
     if (e.name !== 'ApiError') console.error(e);
-    main.replaceChildren(errorState(e, () => start(options)));
+    view.replaceChildren(errorState(e, () => start(options)));
   }
-  main.removeAttribute('aria-busy');
+  view.removeAttribute('aria-busy');
 }
 
 /** Chỉ dùng ở chế độ trình duyệt; máy chủ cục bộ luôn sẵn file mới nên không cần cache. */
@@ -129,8 +158,7 @@ async function serviceWorker() {
   } catch (e) {
     console.warn('Không đăng ký được service worker:', e);
   }
-  // Xin trình duyệt đừng tự dọn dữ liệu khi máy thiếu dung lượng.
-  navigator.storage?.persist?.().catch(() => {});
+
 }
 
 paintShell();

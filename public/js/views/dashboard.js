@@ -4,8 +4,10 @@ import { h } from '../dom.js';
 import { dateText, dayLabel, isMonth, money, monthName, monthRange, monthTick, percent, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { go, href } from '../nav.js';
+import { notice } from '../notices.js';
+import { focusQuick } from '../quick.js';
 import { sampleBanner, sampleButton } from '../sample.js';
-import { category, loadCategories } from '../store.js';
+import { category, loadCategories, recent as recentEntries } from '../store.js';
 import { openTxForm } from '../txform.js';
 import { budgetState, button, emoji, emptyState, monthPicker, progress } from '../ui.js';
 import { dayGroups } from './rows.js';
@@ -110,20 +112,20 @@ const card = (cls, title, link, ...content) => h('section', { class: `card ${cls
 export async function dashboard(params, signal) {
   const month = isMonth(params.thang) ? params.thang : thisMonth();
   const range = monthRange(month);
-  const [, sum, rows, limits, recent, banner] = await Promise.all([
+  const [, sum, rows, limits, recent, banner, past] = await Promise.all([
     loadCategories(signal), api.summary(month, signal), api.trend(12, month, signal), api.budgets(month, signal),
-    api.transactions({ ...range, limit: 6 }, signal), sampleBanner(),
+    api.transactions({ ...range, limit: 6 }, signal), sampleBanner(), recentEntries(),
   ]);
   const head = h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Tổng quan')),
     monthPicker(month, (m) => go('tong-quan', { thang: m === thisMonth() ? '' : m })));
 
   if (!recent.total && !(await api.transactions({ limit: 1 }, signal)).total) {
-    return h('div', {}, head, h('section', { class: 'ledger welcome' },
-      emptyState(t('Trang đầu tiên còn trắng'), t('Ghi một khoản bất kỳ, ví dụ bữa sáng nay. Biểu đồ và so sánh theo tháng sẽ tự hiện ra từ đó.'),
-        button(t('Ghi khoản đầu tiên'), () => openTxForm(), 'primary'), sampleButton(),
+    return h('div', {}, notice(past), head, h('section', { class: 'ledger welcome' },
+      emptyState(t('Trang đầu tiên còn trắng'), t('Gõ một dòng ở ô phía trên, ví dụ “cà phê 35k”, rồi nhấn Enter. Biểu đồ và so sánh theo tháng sẽ tự hiện ra từ đó.'),
+        button(t('Ghi khoản đầu tiên'), focusQuick, 'primary'), sampleButton(),
         h('a', { class: 'btn quiet', href: '#/du-lieu' }, t('Khôi phục từ bản sao lưu')))));
   }
-  return h('div', {}, head, banner, h('div', { class: 'dash' },
+  return h('div', {}, notice(past), head, banner, h('div', { class: 'dash' },
     ledger(sum),
     card('c-cats', t('Chi vào đâu'), null, byCategory(sum)),
     card('c-days', t('Từng ngày trong tháng'), null, daily(sum)),

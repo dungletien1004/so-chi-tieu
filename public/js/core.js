@@ -381,15 +381,21 @@ export const defaultCategories = () => DEFAULTS.map(([, type, name, color, icon]
 // Mức quy đổi xấp xỉ để số mẫu trông tự nhiên ở từng tiền tệ; không phải tỷ giá.
 const SCALE = { VND: 1, KRW: 1 / 18, JPY: 1 / 160, TWD: 1 / 800, THB: 1 / 700, CNY: 1 / 3500 };
 
-/** Khoảng 4 tháng dữ liệu mẫu tính tới `now`. Danh mục mẫu nào người dùng đã xoá thì bỏ qua. */
-export function sampleData(categories, now, currency) {
-  const scale = SCALE[currency] ?? 1 / 20000;
-  const cat = {};
+/** { food: id, move: id… } của các danh mục mặc định còn trong sổ, nhận ra theo tên rồi tới biểu tượng. */
+export function defaultCategoryIds(categories) {
+  const ids = {};
   for (const [key, type, name, , icon] of DEFAULTS) {
     const hit = categories.find((c) => c.type === type && (c.name === t(name) || c.name === name)) ||
       categories.find((c) => c.type === type && c.icon === icon);
-    if (hit) cat[key] = hit.id;
+    if (hit) ids[key] = hit.id;
   }
+  return ids;
+}
+
+/** Khoảng 4 tháng dữ liệu mẫu tính tới `now`. Danh mục mẫu nào người dùng đã xoá thì bỏ qua. */
+export function sampleData(categories, now, currency) {
+  const scale = SCALE[currency] ?? 1 / 20000;
+  const cat = defaultCategoryIds(categories);
   let seed = 20260101;
   const rnd = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
   const between = (a, b) => Math.max(1, scale === 1 ? Math.round((a + rnd() * (b - a)) / 1000) * 1000 : Math.round((a + rnd() * (b - a)) * scale));
