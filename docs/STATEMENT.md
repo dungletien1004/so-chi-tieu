@@ -225,7 +225,7 @@ export async function importStatement(file, { ui, store }) {
   // 6. Lưu, kèm khoá để lần sau nhận ra.
   await store.save(accepted.map((tx) => ({
     date: tx.date, type: tx.amount < 0 ? 'expense' : 'income', amount: Math.abs(tx.amount),
-    note: tx.description.slice(0, 500), wallet_id: wallet.id, importKey: tx.key,
+    note: tx.description.slice(0, 500), wallet_id: wallet.id, import_key: tx.key,
   })));
 
   // 7. Chỉ nhớ cách ghép sau khi người dùng đã nhập. Không nhớ `in`/`out`: kỳ sau có thể có cả hai chiều.
