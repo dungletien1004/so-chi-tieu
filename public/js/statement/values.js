@@ -22,7 +22,7 @@ export function serialToDate(serial, date1904 = false) {
   return { date, time: ms % DAY_MS ? at.toISOString().slice(11, 19) : null };
 }
 
-/** Giờ ở đầu hoặc trong một đoạn chữ ngắn. */
+/** Giờ ở đầu hoặc trong một đoạn chữ ngắn. Excel tiếng Việt ghi SA/CH thay cho AM/PM. */
 export function parseTime(v) {
   if (typeof v === 'object' && v) return v.time;
   if (typeof v === 'number') {
@@ -30,10 +30,10 @@ export function parseTime(v) {
     const s = Math.round(v * 86400) % 86400;
     return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
   }
-  const m = /(?:^|\D)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)\s*([ap]m)?/i.exec(String(v ?? '').slice(0, 60));
+  const m = /(?:^|\D)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)\s*(?:(am|pm|sa|ch)\b)?/i.exec(String(v ?? '').slice(0, 60));
   if (!m) return null;
   let h = +m[1];
-  if (m[4] && h <= 12) h = (h % 12) + (/p/i.test(m[4]) ? 12 : 0);
+  if (m[4] && h <= 12) h = (h % 12) + (/^(?:pm|ch)$/i.test(m[4]) ? 12 : 0);
   if (h > 23 || +m[2] > 59 || +(m[3] ?? 0) > 59) return null;
   return `${pad(h)}:${m[2]}:${m[3] ?? '00'}`;
 }
@@ -74,10 +74,26 @@ export function parseDate(v, order = 'dmy') {
   let rest = s.slice(m[0].length).replace(/^T(?=\d)/, ' ');
   let time = lead;
   if (!time) {
-    const tm = /^[\s,;-]*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[ap]m)?(?!\d)/i.exec(rest);
+    const tm = /^[\s,;-]*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*(?:am|pm|sa|ch)\b)?(?!\d)/i.exec(rest);
     if (tm && (time = parseTime(tm[0]))) rest = rest.slice(tm[0].length);
   }
   return { date, time, rest: rest.trim() };
+}
+
+/**
+ * Mọi ngày đều có thể đảo ngày/tháng, và khi đảo lại thì khoảng thời gian ngắn hơn hẳn: 01/10, 02/10, 03/10 bị đọc
+ * thành 10/01, 10/02, 10/03. Số dư không phát hiện được lỗi này vì nó không phụ thuộc ngày.
+ */
+export function looksSwapped(dates) {
+  const plain = new Set(dates);
+  if (plain.size < 2) return false;
+  const days = (list) => { const t = list.map((x) => Date.parse(x)); return t.reduce((a, b) => Math.max(a, b)) - t.reduce((a, b) => Math.min(a, b)); };
+  const swapped = [];
+  for (const x of plain) {
+    if (+x.slice(8) > 12) return false;
+    swapped.push(`${x.slice(0, 4)}-${x.slice(8)}-${x.slice(5, 7)}`);
+  }
+  return days(swapped) < days([...plain]);
 }
 
 const MAX_CENTS = 9e15;

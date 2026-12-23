@@ -3,8 +3,8 @@ import { cellText, fold, isBlank, label } from './text.js';
 import { headerSpans } from './header.js';
 import { parseAmount, parseDate, parseTime, serialToDate } from './values.js';
 
-const OPENING = /^\W*(so du dau|opening balance|beginning balance|so du ky truoc|so du truoc)/;
-const CLOSING = /^\W*(so du cuoi|closing balance|ending balance)/;
+const OPENING = /^\W*(so du dau|du dau ky|so du ban dau|so du (?:mang|chuyen) sang|so du ky truoc|so du truoc|(?:opening|beginning|starting) balance|balance (?:b\/f|brought forward)|brought forward)/;
+const CLOSING = /^\W*(so du cuoi|du cuoi ky|(?:closing|ending) balance|balance (?:c\/f|carried forward)|carried forward)/;
 const TOTAL = /^\W*(tong\b|total\b|cong$|cong\s*(phat sinh|doanh so|so|trang|tien|ps|:))/;
 const FAILED = /that bai|khong thanh cong|huy|loi|fail|cancel|reject|tu choi|dang xu ly|cho xu ly|pending/;
 const SUCCESS = /^(thanh cong|da thanh cong|hoan thanh|hoan tat|success|successful|completed|complete)\b/;
@@ -80,7 +80,10 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
       const byRow = new Map(sheet.rows.map((row) => [row.r, row]));
       for (const m of vertical) {
         const v = byRow.get(m.r1)?.cells[m.c1];
-        if (parseDate(v, dateOrder)?.date) for (let r = m.r1 + 1; r <= Math.min(m.r2, m.r1 + 1000); r++) mergedDates.set(r, v);
+        if (parseDate(v, dateOrder)?.date) {
+          // Vùng gộp hợp lệ không chồng nhau; dừng ở dòng đã có để file khai hàng triệu vùng trùng không làm treo.
+          for (let r = m.r1 + 1; r <= Math.min(m.r2, m.r1 + 1000) && !mergedDates.has(r); r++) mergedDates.set(r, v);
+        }
       }
     }
   }
@@ -90,10 +93,20 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
   const width = wide && headerRows.length ? Math.max(...headerRows.map((h) => h.cells.length)) : Infinity;
 
   const out = {
-    records: [], skipped: [], skippedCount: 0, opening: null, openingBelow: null, closing: null, totals: null, afterEnd: 0,
+    records: [], skipped: [], skippedCount: 0, opening: null, openingBelow: null, closing: null, totals: null, afterEnd: 0, secondTable: false, stray: 0, cut: false,
     flags: { mdy: 0, stringDates: 0, cellDates: 0, serialGuess: 0, seps: new Set(), currency: false, badBalance: 0, fraction: 0 },
   };
   const skip = (row, reason) => { out.skippedCount++; if (out.skipped.length < MAX_SKIPPED) out.skipped.push({ row: row.r, reason, cells: clipRow(row) }); };
+  // Cùng một tiêu đề, hoặc "Số dư đầu kỳ" mới, sau khi bảng đã kết thúc: nhiều khả năng là tài khoản thứ hai.
+  const money = ['debit', 'credit', 'amount', 'balance'].map((r) => col[r]).filter((c) => c !== undefined && c !== null);
+  const again = (row) => headerRows.some((h) => !isBlank(h.cells[col.date]) && [col.date, ...money].every((c) => label(h.cells[c]) === label(row.cells[c])));
+  const isStray = (row) => row.cells.some((v, c) => {
+    if (Object.values(col).includes(c)) return false;
+    const a = parseAmount(v);
+    return !a.error && Math.abs(a.cents) >= 100000;
+  });
+  let restarted = false;
+  const quiet = []; // dòng có ngày và số dư nhưng không có số tiền
   let last = null, ended = false, pendingEnd = false, lastRow = null;
 
   for (let i = start; i < sheet.rows.length; i++) {
@@ -110,7 +123,7 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
     if (day?.date && (moved || broken)) {
       const desc = [text(row, 'description'), text(row, 'description2')].filter(Boolean).join(' ');
       // Vài ngân hàng ghi ngày ngay trên dòng số dư đầu/cuối kỳ.
-      const isMarker = /^\W*s/i.test(desc) && (OPENING.test(label(desc)) || CLOSING.test(label(desc)));
+      const isMarker = desc && (OPENING.test(label(desc)) || CLOSING.test(label(desc)));
       if (!isMarker) {
         if (ended) { out.afterEnd++; skip(row, 'AFTER_END'); continue; }
         if (row.cells.length > width && row.cells.slice(width).some((v) => !isBlank(v))) { skip(row, 'COLUMN_COUNT'); continue; }
@@ -126,7 +139,7 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
           const linked = rec.balance !== null && prev.balance !== null &&
             [rec.size, prev.size].some((s) => Math.abs(rec.balance - prev.balance) === s);
           if (!linked) { ended = true; out.afterEnd++; skip(row, 'AFTER_END'); continue; }
-          pendingEnd = false;
+          pendingEnd = restarted = false;
         }
         if (serial) out.flags.serialGuess++;
         if (typeof dateCell === 'string') out.flags.stringDates++; else out.flags.cellDates++;
@@ -136,6 +149,7 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
         continue;
       }
     }
+    if ((ended || pendingEnd) && !restarted) restarted = again(row) || markerOf(row)?.kind === 'opening';
     if (ended) continue;
     if (day?.swapped && moved) { out.flags.mdy++; skip(row, 'BAD_DATE'); continue; }
     const marker = markerOf(row);
@@ -156,7 +170,14 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
     }
     if (pendingEnd) { skip(row, 'NOT_A_TRANSACTION'); continue; }
     if (headerRows.length && !isBlank(dateCell) && headerLabel.includes(label(dateCell))) { skip(row, 'HEADER_REPEAT'); continue; }
-    if (day?.date) { skip(row, 'NO_AMOUNT'); continue; }
+    if (day?.date) {
+      if (isStray(row)) out.stray++;
+      const kept = out.skipped.length;
+      skip(row, 'NO_AMOUNT');
+      const b = parseAmount(get(row, 'balance'));
+      if (!b.error && !b.none && out.skipped.length > kept) quiet.push({ entry: out.skipped[kept], cents: b.cents, at: out.records.length });
+      continue;
+    }
     if (moved) { skip(row, isBlank(dateCell) ? 'NO_DATE' : 'BAD_DATE'); continue; }
     // Mô tả tràn xuống dòng riêng ngay dưới giao dịch (cổng cũ của ACB).
     const filled = [];
@@ -169,6 +190,15 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
     }
     skip(row, 'NOT_A_TRANSACTION');
   }
+  // Số dư đổi mà không có số tiền: giao dịch bị mất ô tiền, không phải dòng số dư cuối ngày.
+  quiet.forEach((q, i) => {
+    const near = [out.records[q.at - 1]?.balance, out.records[q.at]?.balance, out.opening, out.closing, quiet[i - 1]?.cents];
+    if (!near.includes(q.cents) && (out.records.length || i)) q.entry.reason = 'BAD_AMOUNT';
+  });
+  // Dòng CSV cuối ngắn hơn tiêu đề và bắt đầu bằng số, ngay sau một giao dịch: file bị cắt giữa dòng.
+  const tail = sheet.rows.at(-1);
+  if (lastRow && tail.r === lastRow.r + 1 && tail.cells.length < width && width !== Infinity) out.cut = /^\d/.test(cellText(tail.cells.find((v) => !isBlank(v))));
+  out.secondTable = restarted && out.afterEnd > 0;
   // Số dư đầu kỳ nằm dưới mọi giao dịch (file mới nhất ở trên); nằm giữa bảng thì chỉ là số dư đầu của một tháng.
   if (last?.count === out.records.length) out.openingBelow = last.value;
   return out;

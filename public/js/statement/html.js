@@ -1,5 +1,5 @@
 // Bảng HTML đội lốt .xls. Đây là nhánh duy nhất cần DOM; DOMParser không chạy script và không tải tài nguyên.
-import { LIMITS, StatementError, tooLarge } from './errors.js';
+import { LIMITS, StatementError, corrupt, tooLarge } from './errors.js';
 import { decodeText } from './csv.js';
 
 const BLOCK = new Set(['P', 'DIV', 'LI', 'TR']);
@@ -48,9 +48,26 @@ export function tablesToSheet(doc) {
   return { sheet: { name: '', hidden: false, rows, merges }, truncated };
 }
 
+const MAX_OPEN = 5000;
+/** Thẻ hay được bỏ thẻ đóng một cách hợp lệ, hoặc không có thẻ đóng: không làm cây sâu thêm. */
+const LOOSE = new Set(['tr', 'td', 'th', 'tbody', 'thead', 'tfoot', 'col', 'colgroup', 'caption', 'p', 'li', 'br', 'hr', 'img', 'meta', 'link', 'input', 'base', 'option']);
+/** Trình phân tích HTML của trình duyệt chạy bậc hai theo số thẻ lồng nhau: 1 MB "<div>" làm Chrome treo gần một phút. */
+function checkDepth(text) {
+  const open = new Map();
+  let depth = 0;
+  for (const [, slash, tag] of text.matchAll(/<(\/?)([a-z][a-z0-9]{0,20})/gi)) {
+    const name = tag.toLowerCase(), n = open.get(name) ?? 0;
+    if (LOOSE.has(name) || (slash && !n)) continue;
+    open.set(name, slash ? n - 1 : n + 1);
+    depth += slash ? -1 : 1;
+    if (depth > MAX_OPEN) throw corrupt('html-depth');
+  }
+}
+
 export function readHtml(bytes, Parser = globalThis.DOMParser) {
   if (!Parser) throw new StatementError('NO_HTML_PARSER');
   const { text, encoding, guessed } = decodeText(bytes);
+  checkDepth(text);
   const { sheet, truncated } = tablesToSheet(new Parser().parseFromString(text.normalize('NFC'), 'text/html'));
   return { sheets: [sheet], encoding, guessed: !!guessed, truncated };
 }
