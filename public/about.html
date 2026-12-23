@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="A free book for your spending. No account, no ads, and it stays on your device.">
+<meta name="theme-color" content="#e9edf6">
+<title>Sổ Chi Tiêu: write one line, see where your money goes</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sổ Chi Tiêu">
+<meta property="og:title" content="Write one line. See where it goes.">
+<meta property="og:description" content="A free book for your spending. No account, no ads, and it stays on your device.">
+<!-- dat-link:the -->
+<meta property="og:image" content="./anh/chia-se-en.jpg">
+<!-- /dat-link -->
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icons/icon-180.png">
+<link rel="preload" href="./fonts/baloo700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./css/app.css">
+<link rel="stylesheet" href="./css/gioi-thieu.css">
+<script src="./js/early.js"></script>
+</head>
+<body>
+<div class="intro">
+  <header class="intro-top">
+    <a class="brand" href="./"><img src="./icons/icon.svg" alt="" width="28" height="28"><span>Sổ Chi Tiêu</span></a>
+    <a class="btn quiet" href="./gioi-thieu.html" lang="vi" hreflang="vi">Tiếng Việt</a>
+  </header>
+  <main>
+    <div class="cover">
+      <div class="paper cover-page">
+        <h1>Write one line. See where it goes.</h1>
+        <p>A free book for your spending. No account, no ads, and it stays on your device.</p>
+        <a class="btn primary" href="./">Open your book</a>
+        <p class="hint">Nothing to install, no email asked. To look around first, there is a sample book with 4 months of entries.</p>
+      </div>
+      <picture><source srcset="./anh/tong-quan-en-toi.webp" media="(prefers-color-scheme: dark)"><img class="phone" src="./anh/tong-quan-en-sang.webp" width="390" height="844" alt="The Overview screen on a phone: income 16 million, expenses just over 10 million, over 5 million left, and below it a month calendar shaded by how much was spent each day."></picture>
+    </div>
+
+    <section>
+      <h2>Write it, see it, set a limit</h2>
+      <ol class="trio">
+        <li>
+          <h3><span class="no">1.</span> Type it like a text</h3>
+          <p>“coffee 35k”, “yesterday taxi 52k”, “salary +15m”. The amount and date are picked out for you, and the category is guessed. If the guess is wrong, tap to change it.</p>
+          <picture><source srcset="./anh/nhap-nhanh-en-toi.webp" media="(prefers-color-scheme: dark)"><img src="./anh/nhap-nhanh-en-sang.webp" width="390" height="222" alt="Typing “yesterday coffee 35k” is read as an expense of 35,000, dated yesterday, with a category filled in." loading="lazy"></picture>
+        </li>
+        <li>
+          <h3><span class="no">2.</span> See the month as one calendar</h3>
+          <p>One square is one day, and the more you spent, the stronger its colour. The sentence above it is worked out from your own entries.</p>
+          <picture><source srcset="./anh/lich-en-toi.webp" media="(prefers-color-scheme: dark)"><img src="./anh/lich-en-sang.webp" width="390" height="414" alt="October calendar with the amount spent in each square, and the sentence “Shopping is 21K over budget.”" loading="lazy"></picture>
+        </li>
+        <li>
+          <h3><span class="no">3.</span> Set a limit where you tend to overspend</h3>
+          <p>One bar per category, with a line marking today. A bar past the line means you are spending faster than the month is passing.</p>
+          <picture><source srcset="./anh/han-muc-en-toi.webp" media="(prefers-color-scheme: dark)"><img src="./anh/han-muc-en-sang.webp" width="390" height="471" alt="Budget list: one category is over its limit, one is close, and two have room left." loading="lazy"></picture>
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>Where does your data go? Nowhere.</h2>
+      <p class="lead">Your book is stored in the browser on your device, and no server receives it. You do not have to take our word for it. Try this:</p>
+      <ol class="checks">
+        <li>Open your book once, <b>turn off your network</b>, and open it again. You can still read and write.</li>
+        <li>On a computer, press <kbd>F12</kbd>, open the <b>Network</b> tab and add an entry. No request carries it away.</li>
+        <li>On the book’s own page, press <kbd>Ctrl</kbd>+<kbd>U</kbd> to view the source. The <code>Content-Security-Policy</code> line has <code>default-src 'self'</code>: the browser blocks code in the page from connecting to any other address.</li>
+      </ol>
+      <p class="aside">Whoever hosts this website can still see that someone loaded it, as with any website. They cannot see what you write.</p>
+    </section>
+
+    <section>
+      <h2>Good to know before you start</h2>
+      <ul class="limits">
+        <li class="card"><b>No automatic sync between devices.</b> The book on your phone and the one on your computer are separate. Move between devices with a backup file.</li>
+        <li class="card"><b>Clearing browser data deletes your book.</b> Nobody holds a copy that could bring it back. Back up regularly and keep the file somewhere else.</li>
+        <li class="card"><b>No bank connection.</b> It does not know when you use your card. You are the one who writes things down.</li>
+        <li class="card"><b>Your book is not encrypted.</b> Anyone who can open the browser on your device can read it. Keep your device locked.</li>
+        <li class="card"><b>On iPhone, add it to your Home Screen.</b> Safari may delete a site’s data if you go 7 days of using Safari without opening the site.</li>
+        <li class="card"><b>Only tested in Chrome on a computer.</b> Not yet tried on real phones, Safari or Firefox. If something breaks, please report it.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Common questions</h2>
+      <div class="faq">
+        <details class="card"><summary>How do I put it on my home screen?</summary><ul><li><b>iPhone:</b> open it in Safari, tap Share, then “Add to Home Screen”. Do this before you write much, because the Home Screen version may be a separate, empty book.</li><li><b>Android and computers:</b> open it in Chrome, then use the browser menu to install the app or add it to the home screen.</li></ul></details>
+        <details class="card"><summary>How do I move to a new device?</summary><p>On the old device, go to “Backup and data” and get a backup file. On the new one, open the app, choose “I have a backup file” and pick that file. You see what is inside before anything is replaced.</p></details>
+        <details class="card"><summary>Can I export to Excel?</summary><p>Yes. Go to “Backup and data”, download the CSV file and open it in Excel or Google Sheets. CSV files can be imported too.</p></details>
+        <details class="card"><summary>Does it work with other currencies?</summary><p>Yes, there are 12 to choose from. Amounts are whole numbers only, so there are no cents. The default is Vietnamese đồng, where “35k” means 35,000.</p></details>
+        <details class="card"><summary>Why is it free?</summary><p>It runs in your own browser, so there is no server to pay for. The code is open under the MIT license: anyone can read it, change it or host their own copy.</p></details>
+      </div>
+    </section>
+
+    <section class="again">
+      <h2>What was the last thing you paid for?</h2>
+      <p>Try writing it down.</p>
+      <a class="btn primary" href="./">Open your book</a>
+    </section>
+  </main>
+  <footer class="intro-end">
+    <span>Open source, MIT license</span>
+    <!-- dat-link:nguon -->
+    <!-- /dat-link -->
+  </footer>
+</div>
+</body>
+</html>

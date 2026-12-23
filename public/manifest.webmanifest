@@ -18,5 +18,11 @@
   "shortcuts": [
     { "name": "Ghi khoản chi", "short_name": "Khoản chi", "url": "./#/giao-dich?moi=chi", "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
     { "name": "Ghi khoản thu", "short_name": "Khoản thu", "url": "./#/giao-dich?moi=thu", "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  ],
+  "screenshots": [
+    { "src": "./anh/tong-quan-vi-sang.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Tổng quan: thu trừ chi, còn lại bao nhiêu, và lịch chi của tháng" },
+    { "src": "./anh/ngan-sach-vi-sang.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Ngân sách: mục nào đã vượt, mục nào còn dư" },
+    { "src": "./anh/tong-quan-vi-toi.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Tổng quan ở màu tối" },
+    { "src": "./anh/tong-quan-vi-sang-may-tinh.webp", "sizes": "1440x900", "type": "image/webp", "form_factor": "wide", "label": "Tổng quan trên máy tính" }
   ]
 }
