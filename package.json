@@ -8,6 +8,9 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
     "test": "node --test",
-    "seed": "node --disable-warning=ExperimentalWarning server/seed.js"
+    "seed": "node --disable-warning=ExperimentalWarning server/seed.js",
+    "shots": "node tools/screenshots.mjs",
+    "stamp": "node test-frontend/stamp-sw.mjs",
+    "dat-link": "node tools/dat-link.mjs"
   }
 }

@@ -101,7 +101,8 @@ test('mọi chuỗi giao diện đều có bản tiếng Anh, giữ đủ tham s
 test('không có URL tuyệt đối hay địa chỉ mạng trong public/', () => {
   for (const f of readdirSync(PUBLIC, { recursive: true })) {
     if (!/\.(html|css|js|webmanifest)$/.test(f)) continue;
-    const src = readFileSync(PUBLIC + f, 'utf8').replaceAll('http://www.w3.org/2000/svg', '').replaceAll('http://127.0.0.1:5173', '');
+    const src = readFileSync(PUBLIC + f, 'utf8').replaceAll('http://www.w3.org/2000/svg', '').replaceAll('http://127.0.0.1:5173', '')
+      .replace(/<!-- dat-link:[\s\S]*?<!-- \/dat-link -->/g, ''); // địa chỉ thật của dự án, do tools/dat-link.mjs điền
     assert.doesNotMatch(src, /https?:\/\//, f);
     assert.doesNotMatch(src, /(href|src)="\/|url\(\/|fetch\('\/|from '\/|"(src|start_url|scope|url)": "\//, f);
     assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|outerHTML|document\.write/, f);

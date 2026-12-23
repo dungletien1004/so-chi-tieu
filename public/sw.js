@@ -1,10 +1,13 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = 'c55c34f077a6';
+const VERSION = 'bcb907b15a79';
 const SHELL = [
   './',
+  './about.html',
   './css/app.css',
+  './css/gioi-thieu.css',
   './fonts/baloo700.woff2',
+  './gioi-thieu.html',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -77,6 +80,8 @@ const SHELL = [
   './manifest.webmanifest',
 ];
 const CACHE = `sochitieu-${VERSION}`;
+// Các trang tĩnh đứng riêng. Mọi lượt điều hướng khác đều mở ứng dụng.
+const PAGES = ['gioi-thieu', 'about'];
 
 self.addEventListener('install', (e) => {
   // cache: 'reload' để không lấy nhầm bản cũ từ HTTP cache.
@@ -98,6 +103,25 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
   const path = url.pathname.slice(scope.pathname.length);
   if (path === 'api' || path.startsWith('api/')) return; // dữ liệu không bao giờ qua cache
-  const key = e.request.mode === 'navigate' ? './' : e.request;
-  e.respondWith(caches.open(CACHE).then((c) => c.match(key, { ignoreSearch: true })).then((hit) => hit || fetch(e.request)));
+  // Ảnh của trang giới thiệu không nằm trong SHELL: tải từ mạng, giữ lại một bản cho lần mở sau khi mất mạng.
+  if (path.startsWith('anh/')) { e.respondWith(picture(e.request)); return; }
+  const page = path.replace(/\.html$/, ''); // có host bỏ đuôi .html
+  const key = e.request.mode !== 'navigate' ? e.request : PAGES.includes(page) ? `./${page}.html` : './';
+  e.respondWith(caches.open(CACHE).then((c) => c.match(key, { ignoreSearch: true })).then((hit) => (hit ? plain(hit) : fetch(e.request))));
 });
+
+/** Host chuyển /about.html sang /about thì bản trong cache mang dấu "redirected", và trình duyệt từ chối dùng nó cho lượt điều hướng. */
+const plain = (res) => (res.redirected ? new Response(res.body, { status: res.status, headers: res.headers }) : res);
+
+async function picture(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    const res = await fetch(request);
+    if (res.ok) await cache.put(request, res.clone());
+    return res;
+  } catch (err) {
+    const hit = await cache.match(request, { ignoreSearch: true });
+    if (hit) return hit;
+    throw err;
+  }
+}
