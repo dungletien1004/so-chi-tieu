@@ -1,6 +1,6 @@
 // Bản thay thế IndexedDB cho test: cùng giao diện với public/js/idb.js, có huỷ nguyên tử (kể cả bộ đếm mã).
 const KEY = {
-  wallets: 'id', categories: 'id', transactions: 'id', budgets: 'category_id', recurring: 'id', meta: 'key', old: 'version',
+  wallets: 'id', categories: 'id', transactions: 'id', budgets: 'category_id', recurring: 'id', import_keys: 'key', meta: 'key', old: 'version',
 };
 const clone = (x) => structuredClone(x);
 const given = (v) => v !== null && v !== undefined;

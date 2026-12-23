@@ -85,6 +85,9 @@ export const httpApi = {
   pendingTransactions: (signal) => request('GET', '/transactions/pending', { signal }),
   confirmTransaction: (id, body) => request('POST', `/transactions/${id}/confirm`, { body }),
 
+  checkImport: (keys) => request('POST', '/transactions/import/check', { body: { keys }, timeout: LONG }),
+  importTransactions: (items, { force } = {}) => request('POST', '/transactions/import', { body: { items, force }, timeout: LONG }),
+
   trash: (signal) => request('GET', '/trash', { signal }),
   restoreTransaction: (id) => request('POST', `/trash/${id}/restore`),
   purgeTransaction: (id) => request('DELETE', `/trash/${id}`),

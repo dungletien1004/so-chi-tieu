@@ -45,6 +45,12 @@ export default {
     'The browser won’t allow storing data. If this is a private window, open the app in a normal one.',
   // Ví, định kỳ, thùng rác, nâng cấp sổ
   'Tiền mặt': 'Cash',
+  'Khoá chống trùng phải là chuỗi tối đa {n} ký tự.': 'The duplicate-check key must be text of at most {n} character.|The duplicate-check key must be text of at most {n} characters.',
+  'Phải là danh sách từ 1 đến {max} khoá chống trùng.': 'This must be a list of 1 to {max} duplicate-check keys.',
+  'Thiếu khoá chống trùng.': 'The duplicate-check key is missing.',
+  'Có {n} lỗi; chưa nhập giao dịch nào.': 'There is {n} problem; nothing was imported.|There are {n} problems; nothing was imported.',
+  'Không khôi phục được vì sổ đang có một giao dịch khác từ cùng dòng sao kê. Xoá giao dịch đó trước nếu muốn dùng bản này.':
+    'This can’t be restored because your book already has another entry from the same statement line. Delete that entry first if you want this one back.',
   'Chuyển khoản': 'Transfer',
   'Điều chỉnh số dư': 'Balance adjustment',
   'Chưa sửa được khoản này ở đây.': 'This entry can’t be edited here yet.',

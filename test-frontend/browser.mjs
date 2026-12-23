@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { serveStatic } from '../server/static.js';
 
 const CHROME = process.env.CHROME ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const V1_COMMIT = '3dd1950'; // bản cuối cùng có lớp dữ liệu trình duyệt bản 1
+// Bản cuối cùng dùng từng phiên bản IndexedDB cũ.
+const OLD_COMMITS = { v1: '3dd1950', v2: '88e75a3' };
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const NEW = join(ROOT, 'public');
 const work = mkdtempSync(join(process.argv[2] ? resolve(process.argv[2]) : tmpdir(), 'sct-browser-'));
@@ -178,6 +179,7 @@ const steps = [];
 const step = (name, fn) => steps.push([name, fn]);
 let open;
 let old;
+let old2;
 let main; // trang ở chế độ trình duyệt, dùng xuyên suốt
 let server; // trang ở chế độ máy chủ
 
@@ -194,14 +196,27 @@ async function seedV1(page) {
   assert.deepEqual([dump.version, dump.transactions.length, dump.categories.length, 'wallets' in dump], [1, 3, 14, false]);
   return dump;
 }
+async function seedV2(page) {
+  await ready(page);
+  await api(page, 'createWallet', { name: 'Ngân hàng', type: 'bank', icon: '🏦', color: '#0ea5e9', initial_balance: -70 });
+  const spend = { date: '2026-01-31', type: 'expense', amount: 7, category_id: 1, note: '🍜' };
+  await api(page, 'createTransaction', spend);
+  await api(page, 'createTransaction', { ...spend, type: 'transfer', category_id: null, wallet_id: 1, to_wallet_id: 2 });
+  await api(page, 'createTransaction', { ...spend, type: 'adjustment', category_id: null, amount: -5 });
+  await api(page, 'createTransaction', spend);
+  await api(page, 'deleteTransaction', 4);
+  await api(page, 'createRecurring', { ...spend, freq: 'yearly', interval: 1, start_date: '2024-02-29', max_count: 1, mode: 'confirm' });
+  await api(page, 'runRecurring', '2024-02-29');
+  await api(page, 'setBudgetTotal', { monthly_limit: 77 });
+}
 function assertUpgraded(before, after) {
-  assert.equal(after.version, 2);
+  assert.equal(after.version, 3);
   for (const key of ['categories', 'transactions', 'budgets']) {
     assert.equal(after[key].length, before[key].length);
     assert.deepEqual(after[key].map((x, i) => pick([x], Object.keys(before[key][i]))[0]), before[key], key);
   }
   assert.deepEqual(after.wallets.map((w) => [w.id, w.name, w.initial_balance]), [[1, 'Tiền mặt', 0]]);
-  assert.ok(after.transactions.every((x) => x.wallet_id === 1 && x.uid && x.deleted_at === null && x.pending === false));
+  assert.ok(after.transactions.every((x) => x.wallet_id === 1 && x.uid && x.deleted_at === null && x.pending === false && x.import_key === null));
 }
 
 step('sổ do bản 1 thật tạo ra được nâng cấp khi người dùng bấm "Cập nhật"', async () => {
@@ -213,7 +228,7 @@ step('sổ do bản 1 thật tạo ra được nâng cấp khi người dùng b�
   host.root = NEW;
   await main.run(async () => { await (await navigator.serviceWorker.ready).update(); });
   await main.click('#toasts button', 'Cập nhật');
-  await main.wait('bản 2', async () => typeof (await import('./js/api.js')).api?.wallets === 'function');
+  await main.wait('bản mới', async () => typeof (await import('./js/api.js')).api?.checkImport === 'function');
   await ready(main);
   const after = await rawDump(main);
   assertUpgraded(before, after);
@@ -313,7 +328,8 @@ step('IndexedDB thật và server thật cho cùng kết quả qua một chuỗi
       ['deleteWallet', 2], ['purgeTransaction', 1], ['purgeTransaction', 1], ['createRecurring', rule()], ['createRecurring', rule({ mode: 'auto', freq: 'daily', category_id: 2 })], ['runRecurring', '2027-12-31'], ['runRecurring', '2027-12-31'], ['runRecurring', '2027-12-31'],
       ['pendingTransactions'], ['mergeCategory', 2, 1], ['deleteCategory', 1], ['deleteRecurring', 1], ['deleteRecurring', 2], ['pendingTransactions'], ['setBudget', 1, { monthly_limit: 9 }], ['setBudgetTotal', { monthly_limit: 5 }], ['budgets', '2024-02'], ['budgetTotal', '2024-02'],
       ['deleteBudgetTotal'], ['deleteBudgetTotal'], ['orderCategories', 'expense', [1]], ['summary', '2024-02'], ['trend', 5, '2024-05', undefined, 1], ['transactions', { from: '2024-02-01', to: '2024-03-01', q: 'PHỞ' }], ['transactions', { wallet_id: 1 }], ['exportCsv', '2024-02-01', '2024-03-10'],
-      ['importCsv', 'date,type,category,amount,note,wallet,to_wallet\n2024-01-01,transfer,,5,,Mới,Tiền mặt\n2024-01-01,expense,Lạ,5,,,\n2024-01-01,expense,,5,,,'], ['upcoming', '2024-01-01', '2024-12-31'], ['emptyTrash'], ['trash'], ['wallets'], ['categories'], ['recurring'], ['restore', '{"version":2}']];
+      ['importCsv', 'date,type,category,amount,note,wallet,to_wallet\n2024-01-01,transfer,,5,,Mới,Tiền mặt\n2024-01-01,expense,Lạ,5,,,\n2024-01-01,expense,,5,,,'], ['upcoming', '2024-01-01', '2024-12-31'], ['emptyTrash'], ['trash'], ['wallets'], ['categories'], ['recurring'], ['importTransactions', [tx({ import_key: 'k1' }), tx({ import_key: 'k2' }), tx({ import_key: 'k1' })]], ['importTransactions', [tx({ import_key: 'k1' }), {}]], ['transactions', { limit: 2 }], ['checkImport', ['k2', 'k3', ' k1 ']],
+      ['restore', '{"version":2}']];
     for (const [name, ...args] of ops) {
       for (const [n, a] of [[name, args], ['backup', []]]) {
         const [x, y] = [await one(local, n, a), await one(httpApi, n, a)];
@@ -356,6 +372,47 @@ step('nâng cấp hỏng giữa chừng: báo rõ, sổ bản 1 còn nguyên, t�
   assertUpgraded(before, await rawDump(page));
 });
 
+step('sổ bản 2 lên bản 3: hỏng thì còn nguyên và tải được file bản 2, thử lại thì xong; rồi nhập sao kê', async () => {
+  const host = await staticHost(old2);
+  let page = await open(host.url);
+  await seedV2(page);
+  const before = await rawDump(page);
+  assert.deepEqual([before.version, before.transactions.length, 'import_key' in before.transactions[0]], [2, 5, false]);
+  const backup = noTime(await api(page, 'backup'));
+  const wallets = await api(page, 'wallets');
+  await page.run(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); });
+  await page.close();
+  host.root = NEW;
+  page = await open(host.url, { before: 'window.realPut = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (x) { if (this.name === "transactions" && x.id === 4) throw new Error("hỏng có chủ ý"); return realPut.call(this, x); };' });
+  await page.wait('thông báo', () => document.getElementById('view').innerText.includes('Chưa nâng cấp được sổ'));
+  assert.deepEqual(await rawDump(page), before);
+  const rescued = await page.run(async () => {
+    const { openStore } = await import('./js/idb.js');
+    const e = await openStore().tx('readonly', () => {}).catch((x) => x);
+    return JSON.parse(await (await e.rescue()).text());
+  });
+  const withKey = { ...backup, transactions: backup.transactions.map((x) => ({ ...x, import_key: null })), import_keys: [] };
+  assert.deepEqual(noTime(rescued), withKey);
+  page.errors.length = 0;
+  await page.run(() => { IDBObjectStore.prototype.put = window.realPut; });
+  await page.click('button', 'Thử lại');
+  await ready(page);
+  const after = await rawDump(page);
+  assert.equal(after.version, 3);
+  for (const key of ['wallets', 'categories', 'recurring', 'budgets', 'meta', 'old']) assert.deepEqual(after[key], before[key], key);
+  assert.deepEqual(after.transactions, before.transactions.map((x) => ({ ...x, import_key: null })));
+  assert.deepEqual(noTime(await api(page, 'backup')), withKey);
+  assert.deepEqual(await api(page, 'wallets'), wallets);
+
+  const item = (import_key) => ({ date: '2026-01-01', type: 'expense', amount: 5, category_id: 1, import_key });
+  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b'), item('a')]), { imported: 2, skipped: 1 });
+  await api(page, 'deleteTransaction', 6);
+  assert.deepEqual(await api(page, 'checkImport', ['a', 'b', 'c']), { existing: ['a', 'b'], deleted: ['a'] });
+  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b')], { force: true }), { imported: 1, skipped: 1 });
+  await assert.rejects(api(page, 'restoreTransaction', 6), /cùng dòng sao kê/);
+  assert.deepEqual(page.errors, []);
+});
+
 step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử lại được', async () => {
   const host = await staticHost(old);
   const first = await open(`${host.url}manifest.webmanifest`);
@@ -386,10 +443,13 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
 });
 
 try {
+  for (const [name, commit] of Object.entries(OLD_COMMITS)) {
+    mkdirSync(join(work, name));
+    execFileSync('git', ['archive', '--format=tar', '-o', join(work, `${name}.tar`), commit, 'public'], { cwd: ROOT });
+    execFileSync('tar', ['-xf', `${name}.tar`, '-C', name], { cwd: work });
+  }
   old = join(work, 'v1', 'public');
-  mkdirSync(join(work, 'v1'));
-  execFileSync('git', ['archive', '--format=tar', '-o', join(work, 'v1.tar'), V1_COMMIT, 'public'], { cwd: ROOT });
-  execFileSync('tar', ['-xf', 'v1.tar', '-C', 'v1'], { cwd: work });
+  old2 = join(work, 'v2', 'public');
   open = await startChrome();
   for (const [name, fn] of steps) {
     await fn();

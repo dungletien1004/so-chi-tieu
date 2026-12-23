@@ -56,6 +56,7 @@ export async function startPair(t, { now = START } = {}) {
   mock.timers.enable({ apis: ['Date'], now });
   const db = openDb(':memory:');
   const server = createApp({ db });
+  server.keepAliveTimeout = 120_000; // như test/helpers.js: máy bận thì fetch dùng lại đúng kết nối vừa bị đóng
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const base = `http://127.0.0.1:${server.address().port}/`;
   globalThis.fetch = (url, opts) => realFetch(new URL(url, base), opts);
