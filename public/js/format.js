@@ -1,0 +1,107 @@
+import { settings } from './settings.js';
+import { t } from './i18n.js';
+
+export const MAX_AMOUNT = 1_000_000_000_000;
+const locale = () => (settings.lang === 'en' ? 'en-US' : 'vi-VN');
+const cache = new Map();
+function intl(opts) {
+  const key = locale() + JSON.stringify(opts);
+  if (!cache.has(key)) cache.set(key, new Intl.NumberFormat(locale(), opts));
+  return cache.get(key);
+}
+const currencyFmt = () =>
+  intl({ style: 'currency', currency: settings.currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0, maximumFractionDigits: 0 });
+
+export const num = (n) => intl({ maximumFractionDigits: 0 }).format(n);
+export const money = (n) => (n < 0 ? '−' : '') + currencyFmt().format(Math.abs(n));
+export const symbol = () => currencyFmt().formatToParts(0).find((p) => p.type === 'currency').value;
+export const percent = (r) =>
+  (r > 0 && r < 0.001 ? '<' : '') + intl({ maximumFractionDigits: 1 }).format(r > 0 && r < 0.001 ? 0.1 : r * 100) + '%';
+
+/** 1500000 -> "1,5 tr" / "1.5M"; dùng cho trục biểu đồ. */
+export function compact(n) {
+  const units = settings.lang === 'en' ? ['B', 'M', 'K'] : ['\u00a0tỷ', '\u00a0tr', '\u00a0k'];
+  const i = [1e9, 1e6, 1e3].findIndex((size) => Math.abs(n) >= size);
+  return i < 0 ? num(n) : intl({ maximumFractionDigits: 2 }).format(n / [1e9, 1e6, 1e3][i]) + units[i];
+}
+
+/** Đọc số tiền thành lời ngắn để dễ thấy thừa hay thiếu số 0: 1550000 -> "1 triệu 550 nghìn đồng". */
+export function spell(n) {
+  const names = settings.lang === 'en' ? ['billion', 'million', 'thousand', ''] : ['tỷ', 'triệu', 'nghìn', ''];
+  const parts = [];
+  [1e9, 1e6, 1e3, 1].forEach((size, i) => {
+    const q = Math.floor(n / size);
+    if (q) parts.push(`${num(q)} ${names[i]}`.trim());
+    n -= q * size;
+  });
+  return parts.join(' ') + ' ' + (settings.currency === 'VND' ? t('đồng') : settings.currency);
+}
+
+/**
+ * Đổi giữa cách viết số đang hiển thị và cách viết chuẩn nội bộ (chấm = ngàn, phẩy = thập phân).
+ * Tiếng Anh thì hai dấu đảo nhau, nên hàm này là nghịch đảo của chính nó.
+ */
+export const canon = (text) => (settings.lang === 'en' ? text.replace(/[.,]/g, (c) => (c === '.' ? ',' : '.')) : text);
+
+const UNITS = { k: 1e3, 'nghìn': 1e3, 'ngàn': 1e3, tr: 1e6, 'triệu': 1e6, m: 1e6, 'tỷ': 1e9, 'tỉ': 1e9, ty: 1e9, b: 1e9 };
+
+/** "50.000", "50k", "1,5tr", "1,500,000" -> số nguyên; không hiểu được -> null. */
+export function parseMoney(text) {
+  let v = canon(String(text)).toLowerCase().replace(/[\s₫$€£¥₩฿]|vnd|đồng|đ/g, '');
+  if (/^\d{1,3}(,\d{3})+$/.test(v)) v = v.replace(/,/g, '');
+  const m = /^(\d[\d.]*)(?:,(\d*))?(k|nghìn|ngàn|triệu|tr|m|tỷ|tỉ|ty|b)?$/.exec(v);
+  if (!m) return null;
+  const whole = m[1].replace(/\./g, '');
+  const dec = m[2] || '';
+  if (m[3]) return Math.round(Number(`${whole}.${dec || 0}`) * UNITS[m[3]]);
+  if (dec.length === 3) return Number(whole + dec);
+  return dec ? null : Number(whole);
+}
+
+/* ---------- Ngày tháng (theo giờ máy, không dùng UTC) ---------- */
+const pad = (n) => String(n).padStart(2, '0');
+export const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const today = () => iso(new Date());
+export function dayOffset(n) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return iso(d);
+}
+export const thisMonth = () => today().slice(0, 7);
+export const isMonth = (m) => typeof m === 'string' && /^((19|20)[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(m);
+export function isDate(d) {
+  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const x = new Date(d + 'T00:00:00Z');
+  return !Number.isNaN(x.getTime()) && x.toISOString().slice(0, 10) === d && d >= '1900' && d < '2101';
+}
+export function addMonths(m, n) {
+  const [y, mo] = m.split('-').map(Number);
+  const i = y * 12 + mo - 1 + n;
+  return `${String(Math.floor(i / 12)).padStart(4, '0')}-${pad((i % 12) + 1)}`;
+}
+export function monthRange(m) {
+  const [y, mo] = m.split('-').map(Number);
+  return { from: `${m}-01`, to: `${m}-${pad(new Date(y, mo, 0).getDate())}` };
+}
+
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const monthOption = (i) => (settings.lang === 'en' ? MONTHS[i - 1] : `Tháng ${i}`);
+export const monthTick = (m) => (settings.lang === 'en' ? MON[Number(m.slice(5)) - 1] : `T${Number(m.slice(5))}`);
+export const monthName = (m) =>
+  settings.lang === 'en' ? `${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}` : `tháng ${Number(m.slice(5))}/${m.slice(0, 4)}`;
+export const dateText = (d) =>
+  settings.lang === 'en'
+    ? `${MON[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}, ${d.slice(0, 4)}`
+    : `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
+
+const DOW = {
+  vi: ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+};
+export function dayLabel(d) {
+  if (d === today()) return `${t('Hôm nay')}, ${dateText(d)}`;
+  if (d === dayOffset(-1)) return `${t('Hôm qua')}, ${dateText(d)}`;
+  const [y, m, day] = d.split('-').map(Number);
+  return `${DOW[settings.lang][new Date(y, m - 1, day).getDay()]}, ${dateText(d)}`;
+}

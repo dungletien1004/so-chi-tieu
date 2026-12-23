@@ -1,0 +1,13 @@
+{
+  "name": "so-chi-tieu",
+  "version": "1.0.0",
+  "description": "Sổ Chi Tiêu - quản lý thu chi cá nhân, chạy cục bộ",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --test",
+    "seed": "node --disable-warning=ExperimentalWarning server/seed.js"
+  }
+}

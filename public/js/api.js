@@ -1,0 +1,25 @@
+// Điểm vào duy nhất tới dữ liệu. `api` là live binding, được gán khi khởi động.
+import { httpApi, serverAlive } from './api-http.js';
+import { createLocalApi } from './api-local.js';
+import { openStore } from './idb.js';
+import { readSetting, writeSetting } from './settings.js';
+
+export let api = null;
+
+/**
+ * Trả về false khi máy này từng dùng máy chủ mà giờ không gọi được. Không tự chuyển sang
+ * bộ nhớ trình duyệt trong trường hợp đó, vì người dùng sẽ thấy sổ trống và tưởng mất dữ liệu.
+ */
+export async function connect({ forceLocal = false } = {}) {
+  if (!forceLocal && (await serverAlive())) {
+    api = httpApi;
+    writeSetting('mode', 'server');
+    return true;
+  }
+  if (!forceLocal && readSetting('mode') === 'server') return false;
+  const local = createLocalApi(openStore());
+  await local.init();
+  api = local;
+  writeSetting('mode', 'local');
+  return true;
+}

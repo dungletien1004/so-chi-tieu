@@ -1,0 +1,66 @@
+// Service worker: phục vụ app shell từ cache để chạy offline.
+// VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
+const VERSION = 'f3609189fd07';
+const SHELL = [
+  './',
+  './css/app.css',
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon.svg',
+  './icons/maskable-512.png',
+  './icons/maskable.svg',
+  './js/api-http.js',
+  './js/api-local.js',
+  './js/api.js',
+  './js/charts-scale.js',
+  './js/charts.js',
+  './js/core.js',
+  './js/dom.js',
+  './js/early.js',
+  './js/en.js',
+  './js/errors.js',
+  './js/format.js',
+  './js/i18n.js',
+  './js/idb.js',
+  './js/main.js',
+  './js/nav.js',
+  './js/prefs.js',
+  './js/sample.js',
+  './js/settings.js',
+  './js/store.js',
+  './js/txform.js',
+  './js/ui.js',
+  './js/views/budgets.js',
+  './js/views/categories.js',
+  './js/views/dashboard.js',
+  './js/views/data.js',
+  './js/views/rows.js',
+  './js/views/transactions.js',
+  './manifest.webmanifest',
+];
+const CACHE = `sochitieu-${VERSION}`;
+
+self.addEventListener('install', (e) => {
+  // cache: 'reload' để không lấy nhầm bản cũ từ HTTP cache.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    for (const key of await caches.keys()) if (key.startsWith('sochitieu-') && key !== CACHE) await caches.delete(key);
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('message', (e) => { if (e.data === 'skip-waiting') self.skipWaiting(); });
+
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  const scope = new URL(self.registration.scope);
+  if (e.request.method !== 'GET' || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
+  const path = url.pathname.slice(scope.pathname.length);
+  if (path === 'api' || path.startsWith('api/')) return; // dữ liệu không bao giờ qua cache
+  const key = e.request.mode === 'navigate' ? './' : e.request;
+  e.respondWith(caches.open(CACHE).then((c) => c.match(key, { ignoreSearch: true })).then((hit) => hit || fetch(e.request)));
+});
