@@ -37,7 +37,7 @@ export function notice(past) {
   }
   if (!greeted && isReturning(past, Date.now())) {
     return strip('', h('p', {}, h('b', {}, t('Chào bạn quay lại.')), ' ', t('Cứ ghi tiếp từ hôm nay.')),
-      button(t('Ghi khoản hôm nay'), focusQuick), () => { greeted = true; });
+      [button(t('Ghi khoản hôm nay'), focusQuick), h('a', { class: 'btn quiet', href: '#/nhap-sao-ke' }, t('Nhập từ sao kê ngân hàng'))], () => { greeted = true; });
   }
   const later = readSetting('backup-later');
   if (api.mode === 'local' && !(later && later > today()) && backupDue(past, lastBackup(), Date.now())) {

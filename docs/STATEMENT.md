@@ -245,7 +245,7 @@ export async function importStatement(file, { ui, store }) {
 - Gồm: `account`, mã giao dịch, ngày, số tiền có dấu, số dư. Thiếu mã thì dùng mô tả thay cho mã. Mã toàn chữ số được bỏ số 0 ở đầu; phần dài quá 120 ký tự được rút gọn kèm mã băm.
 - Hai dòng giống hệt nhau trong một file được thêm `#2`, `#3`. Vì vậy phải gọi lại `parseStatement` với `account` mới; không tự dựng khoá bằng `dedupeKey`, hàm này không thêm hậu tố đó.
 - `account` phải là giá trị bất biến như `wallet.uid`. Nếu dùng số đọc từ file, bản XLSX và bản CSV của cùng tài khoản có thể cho hai khoá khác nhau.
-- **Chưa quyết định:** hợp đồng dữ liệu hiện tại (`docs/API.md`) chưa có trường lưu khoá. Cần chọn chỗ lưu, và quyết định giao dịch trong thùng rác có được tính là đã nhập hay không.
+- **Chỗ lưu:** khoá nằm ở trường `import_key` của giao dịch và danh sách `import_keys` (xem `docs/API.md`). Khoản đã xoá vẫn tính là đã nhập; muốn nhập lại phải gửi `force`.
 
 ## 7. Gợi ý câu chữ
 
@@ -381,7 +381,42 @@ Khi `balance.status === 'verified'`, có thể hiện: "Đã đối chiếu, s�
 - **Chuyển khoản giữa hai ví của mình** hiện ra là một khoản chi và một khoản thu. Thư viện không nhận ra.
 - **Đoán danh mục:** nên nhớ theo `counterparty` và chiều tiền. Đoán theo từ khoá có độ chính xác thấp (xem tài liệu nghiên cứu).
 
-## 11. Cần file thật mới tin được
+## 11. Màn hình nhập sao kê đã nối thế nào
+
+Màn hình `#/nhap-sao-ke` nằm ở `public/js/views/statement.js`, các phần phụ ở `public/js/bank/`. Test: `test-frontend/bank.test.mjs` (chạy trong `npm test`) và `test-frontend/bank-browser.mjs` (Chrome thật, chạy tay).
+
+| File | Việc |
+|---|---|
+| `reader.js`, `worker.js` | Chạy `parseStatement` trong Web Worker, huỷ được. Không có Worker kiểu module, hoặc gặp `NO_HTML_PARSER`, thì đọc ở luồng chính |
+| `texts.js` | Câu chữ cho mọi mã ở mục 7 và 8. Test so từng câu tiếng Việt với các bảng đó, nên sửa ở đây thì phải sửa cả bảng |
+| `rows.js` | Dựng dòng xem trước, dò trùng, gợi ý chuyển khoản, đổi thành dữ liệu gửi đi |
+| `learn.js` | Nhớ danh mục theo người nhận, cách ghép cột, ví theo tài khoản (localStorage) |
+| `commit.js` | Ghi cả lô, tự gỡ khi hỏng, hoàn tác |
+| `mapper.js`, `review.js`, `picker.js` | Ghép cột, xem trước, chọn danh mục |
+
+Khác với ví dụ ở mục 6:
+
+- File có `status: 'mapping'` ngay lần đọc đầu thì ghép cột trước, chọn ví sau.
+- Ghi chú lưu vào sổ là `{counterparty}: {description}` khi mô tả chưa nhắc tới người nhận.
+- Số dư ban đầu của ví mới lấy từ `balance.opening`. Thiếu thì tính từ dòng đầu, chỉ khi chuỗi số dư đã `verified`.
+
+**Trạng thái một dòng:**
+
+| Trạng thái | Khi nào | Mặc định |
+|---|---|---|
+| Mới | Khoá chưa từng nhập, hoặc vừa bị gỡ do hoàn tác cả lô trong phiên này | Chọn |
+| Đã có | Khoá đang gắn với giao dịch chưa xoá | Không chọn được |
+| Đã xoá | Khoá đã nhập nhưng không còn giao dịch nào | Bỏ chọn; chọn lại thì gửi `force` |
+| Có thể trùng, cùng ví | Sổ có khoản khác cùng ví, ngày, số tiền, chiều | Bỏ chọn |
+| Có thể trùng, ví khác | Như trên nhưng ở ví khác | Chọn, kèm nhắc |
+| Đã ghi là chuyển khoản | Sổ có chuyển khoản cùng số tiền, đúng chiều, lệch tối đa 1 ngày | Bỏ chọn |
+| Giống chuyển khoản | Ví khác có khoản ngược chiều cùng ngày, cùng số tiền | Chọn; người dùng bấm thì khoản ở ví kia được đổi thành chuyển khoản, không tạo khoản mới |
+
+**Khoá của tin dán:** `msg1|wallet:{uid}|{ngày}|{giờ}|{số tiền}|{số dư}|{mã băm của tin}`, thêm `#2`, `#3` cho tin giống hệt trong cùng lần dán. Khoá này chỉ nhận ra khi dán lại đúng tin đó. Tin không ghi ngày mà dán lại vào ngày khác thì không nhận ra.
+
+**Lô trên 5.000 khoản:** API nhận tối đa 5.000 khoản mỗi lần nên phải gọi nhiều lần. Một lần hỏng thì các khoản đã ghi được chuyển vào thùng rác, nên với người dùng vẫn là "đủ cả lô hoặc không có gì". Đóng trang giữa chừng thì phần đã ghi còn lại; nhập lại file đó sẽ chỉ ghi phần thiếu.
+
+## 12. Cần file thật mới tin được
 
 Chưa có file ngân hàng thật nào được thử. Mọi test dùng file giả lập dựng theo tài liệu nghiên cứu. Đã chạy trong Node và Chrome; chưa thử Safari và Firefox.
 

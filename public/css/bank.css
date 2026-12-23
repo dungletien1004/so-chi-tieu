@@ -1,0 +1,122 @@
+/* Màn hình nhập sao kê. Dùng chung biến màu và thành phần của app.css; chỉ thêm phần riêng của màn hình này. */
+.bank-start, .bank-review { display: grid; gap: .75rem; }
+.bank .steps { list-style: decimal; }
+.bank h2:focus { outline: none; }
+/* Ở đây "Chênh lệch" chỉ để so với ngân hàng, không phải con số quan trọng nhất nên không phóng to, không tô vàng. */
+.bank .ledger .total .figure { font-size: 1.375rem; line-height: 24px; margin-top: 0; }
+.bank .ledger .mark { background: none; }
+.bank textarea { width: 100%; font: inherit; color: inherit; padding: .5rem .75rem; border: 1px solid var(--control); border-radius: 8px; background: var(--paper); resize: vertical; }
+.bank progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.bank .raw { overflow-wrap: anywhere; font-weight: 400; }
+.bank .whole { white-space: nowrap; }
+.btn.mini { min-height: 1.75rem; padding: 0 .5rem; margin: -.25rem 0; }
+
+/* Chọn file */
+.bank-private { display: flex; gap: .625rem; }
+.bank-private .ico { color: var(--accent); }
+.bank-drop { display: grid; justify-items: center; gap: .5rem; padding: 1.5rem 1rem; border: 2px dashed var(--control); border-radius: 10px; text-align: center; }
+.dropping .bank-drop { border-color: var(--accent); border-style: solid; background: var(--accent-soft); }
+.bank-drop .btn { min-height: 3rem; }
+.bank-help > :not(summary) { margin-top: .75rem; }
+.bank summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: .5rem 0; }
+.bank-help > summary { padding: 0; color: var(--ink); }
+.bank-help summary h2 { display: inline; }
+.bank-list-plain { display: grid; gap: .5rem; }
+.bank-history, .bank-decide, .bank-points, .bank-groups, .bank-rejected { display: grid; }
+.bank-history li, .bank-decide li, .bank-groups li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; padding: .625rem 0; }
+.bank-history li + li, .bank-decide li + li, .bank-groups li + li, .bank-points li + li, .bank-rejected li + li { border-top: 1px solid var(--grid); }
+.bank-history .grow, .bank-decide .grow { flex-basis: 14rem; overflow-wrap: anywhere; }
+.bank-groups li { flex-wrap: nowrap; }
+.bank-groups .btn { flex: none; }
+
+/* Chọn ví */
+.bank-wallets { display: grid; gap: .5rem; }
+.bank-wallets .btn { width: 100%; min-height: 3.5rem; text-align: left; }
+.bank-wallets .hint { font-weight: 400; white-space: nowrap; }
+.bank-new { margin-top: .5rem; }
+.bank-map-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem; }
+
+/* Ghép cột */
+.bank-grid { max-height: 26rem; border: 1px solid var(--line); border-radius: 8px; margin: .75rem 0; }
+.bank-grid table { width: max-content; min-width: 100%; font-size: .875rem; }
+.bank-grid th, .bank-grid td { padding: .25rem .5rem; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bank-grid thead th { z-index: 2; vertical-align: bottom; min-width: 9.5rem; }
+.bank-grid thead th:first-child { min-width: 0; z-index: 3; }
+.bank-grid th:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper); }
+.bank-grid thead span { display: block; color: var(--muted); }
+.bank-grid thead select { min-height: 2.25rem; padding: 0 .25rem; font-size: .875rem; }
+.bank-grid .used { background: var(--accent-soft); }
+.bank-grid .is-head td { font-weight: 600; border-bottom: 2px solid var(--ink); }
+.bank-grid .btn.chip { min-height: 1.75rem; min-width: 2.75rem; padding: 0 .5rem; }
+.bank-outcome { display: grid; gap: .5rem; }
+.bank-outcome > *, .bank .stack > * { min-width: 0; }
+.bank-outcome[aria-busy='true'] { opacity: .6; }
+.bank-sample li { display: flex; gap: .75rem; padding: .25rem 0; }
+
+/* Xem trước */
+.bank-side, .bank-summary { display: grid; gap: .75rem; align-content: start; min-width: 0; }
+.bank-side > div:empty { display: none; }
+.bank-verdict { display: flex; gap: .5rem; font-weight: 600; }
+.bank-verdict.ok { color: var(--income-text); }
+.bank-verdict.check { color: var(--warn-text); }
+.bank-points li { display: flex; gap: .625rem; padding: .625rem 0; }
+.bank-points .ico { width: 1.25rem; height: 1.5rem; color: var(--warn-text); }
+.bank-points .info .ico { color: var(--muted); }
+.bank-points .locked { color: var(--bad); font-weight: 600; }
+.bank-points .locked .ico { color: var(--bad); }
+.bank-points .actions { margin-top: .5rem; }
+.bank-skipped table { font-size: .875rem; }
+.bank-rejected li { padding: .5rem 0; }
+.bank-rejected .raw { color: var(--muted); font-size: .875rem; }
+
+.bank-list { display: grid; align-content: start; gap: .25rem; }
+.bank-list h2 { scroll-margin-top: calc(var(--strip) + 1rem); }
+.bank-find { margin-top: .5rem; }
+.bank-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .25rem 0; }
+.bank-bulk .consent { font-weight: 400; min-height: 2.75rem; align-items: center; padding-left: .625rem; }
+.bank-bulk .consent input { margin: 0; }
+.bank-rows section + section { border-top: 1px solid var(--grid); }
+.bank-row { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) auto; align-items: start; column-gap: .25rem; padding: .375rem 0; }
+.bank-row + .bank-row { border-top: 1px solid var(--grid); }
+.bank-tick { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin-top: -.25rem; cursor: pointer; }
+.bank-tick input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); }
+.bank-title { display: flex; align-items: center; gap: .25rem; min-height: 2.25rem; padding: .25rem 0; border: 0; background: none; text-align: left; font-weight: 600; min-width: 0; }
+.bank-title span { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.bank-title .ico { width: 1rem; height: 1rem; color: var(--muted); }
+.bank-title[aria-expanded='true'] .ico { transform: rotate(180deg); }
+.bank-title[aria-expanded='true'] span { -webkit-line-clamp: none; }
+.bank-row .tx-amount { padding: .375rem 0 0 .5rem; }
+.bank-row.off :is(.bank-title, .tx-amount) { color: var(--muted); font-weight: 400; }
+.bank-sub { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; padding-bottom: .25rem; }
+.bank-sub .btn.chip { min-height: 2rem; max-width: 100%; padding-inline: .625rem; font-size: .9375rem; }
+.bank-sub .btn.unset { border-style: dashed; color: var(--muted); }
+.badge { font-size: .8125rem; line-height: 1.25rem; padding: .125rem .5rem; border-radius: 4px; background: var(--accent-soft); overflow-wrap: anywhere; }
+.badge.warn { background: none; padding-inline: 0; color: var(--warn-text); font-weight: 600; }
+.bank-more { grid-column: 2 / -1; display: grid; gap: .75rem; padding: .375rem 0 .5rem; }
+.bank-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; align-items: end; }
+.bank-edit label > span:first-child { font-size: .9375rem; }
+.bank .pager label { display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
+.bank .pager input { width: 5rem; text-align: center; }
+.bank-bar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .75rem 1rem; background: var(--paper); border-radius: 10px 10px 0 0; border-top: 2px solid var(--ink); }
+.bank-bar .btn { min-height: 3rem; }
+.bank-done .mark { padding: 0 .25rem; margin-left: -.25rem; font-size: 1.5rem; line-height: 2rem; }
+
+.bank-pick .btn.cat-more[aria-pressed='true'] { border-color: var(--ink); background: var(--accent-soft); font-weight: 600; }
+.bank-moves { border-top: 1px solid var(--grid); padding-top: .75rem; display: grid; gap: .5rem; }
+
+/* Thông báo không được che nút Nhập. */
+body:has(.bank-bar) #toasts { bottom: 6rem; }
+@media (min-width: 72rem) {
+  .bank-start { grid-template-columns: minmax(0, 1fr) 24rem; align-items: start; gap: 1rem; }
+  .bank > div > .stack > .card:not(:has(.bank-grid)), .bank > div > .card { max-width: 48rem; }
+  .bank-review { grid-template-columns: 26rem minmax(0, 1fr); column-gap: 1rem; align-items: start; }
+  .bank-bar { grid-column: 1 / -1; }
+}
+@media (max-width: 51.99rem) {
+  .bank-side > .bank-summary > .ledger { margin-inline: -1rem; }
+  .bank-bar { bottom: calc(4rem + env(safe-area-inset-bottom)); margin-inline: -1rem; border-radius: 0; }
+  .bank-bar .grow { flex-basis: 100%; }
+  body:has(.bank-bar) #toasts { bottom: calc(11.5rem + env(safe-area-inset-bottom)); }
+  .bank-bar .btn.primary { flex: 1; }
+  .bank-list { padding-inline: .75rem; }
+}
