@@ -5,7 +5,7 @@ export const COLUMNS = {
   wallets: ['id', 'uid', 'name', 'type', 'icon', 'color', 'initial_balance', 'sort_order', 'archived', 'include_in_total', 'updated_at'],
   categories: ['id', 'uid', 'name', 'type', 'color', 'icon', 'sort_order', 'hidden', 'updated_at'],
   transactions: ['id', 'uid', 'date', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note', 'pending',
-    'recurring_id', 'occurrence_date', 'created_at', 'updated_at', 'deleted_at'],
+    'recurring_id', 'occurrence_date', 'import_key', 'created_at', 'updated_at', 'deleted_at'],
   recurring: ['id', 'uid', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note', 'freq', 'interval',
     'start_date', 'end_date', 'max_count', 'mode', 'active', 'last_generated', 'generated_count', 'updated_at'],
 };
@@ -67,3 +67,16 @@ export function applyOrder(db, table, ids) {
 /** Ví dùng khi không chỉ định: ví chưa lưu trữ đứng đầu danh sách. */
 export const defaultWallet = (db) =>
   findAll(db, 'wallets', 'WHERE archived = 0 ORDER BY sort_order, id LIMIT 1')[0];
+
+/**
+ * Sổ ghi nhớ khoá sao kê đã nhập. Tách khỏi transactions để giao dịch bị xoá hẳn rồi thì kỳ sao kê sau vẫn không nhập lại nó.
+ * add() trả true nếu khoá chưa từng có.
+ */
+export function importKeys(db) {
+  const find = db.prepare('SELECT 1 FROM import_keys WHERE key = ?');
+  const insert = db.prepare('INSERT INTO import_keys (key, created_at) VALUES (?, ?) ON CONFLICT DO NOTHING');
+  return {
+    has: (key) => find.get(key) !== undefined,
+    add: (key, createdAt) => Number(insert.run(key, createdAt).changes) === 1,
+  };
+}

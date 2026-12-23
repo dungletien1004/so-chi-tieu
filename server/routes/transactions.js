@@ -1,13 +1,16 @@
 import { foldText, inTransaction } from '../db.js';
 import { conflict, invalid, notFound } from '../errors.js';
-import { findAll, findById, inserter, LIVE, nowIso, updateById } from '../records.js';
+import { findAll, findById, importKeys, inserter, LIVE, nowIso, updateById } from '../records.js';
 import {
-  checkTransaction, ENTRY_TYPES, entryAmountError, isId, queryDateRange, queryInt, requireObject, throwIfInvalid,
+  checkTransaction, ENTRY_TYPES, entryAmountError, flag, isId, isObject, MAX_IMPORT_KEY, parseImportKey,
+  queryDateRange, queryInt, requireObject, throwIfInvalid,
 } from '../validate.js';
 import { isDate } from '../dates.js';
 import { linkRefs } from './wallets.js';
 
 const MAX_BULK = 1000;
+const MAX_IMPORT = 5000;
+const MAX_REPORTED_ERRORS = 20;
 const BULK_ACTIONS = ['delete', 'set_category', 'set_wallet'];
 
 /** Mọi nơi ngoài thùng rác trả giao dịch không kèm deleted_at. */
@@ -73,8 +76,10 @@ const respond = (db, id) => withoutDeleted(findById(db, 'transactions', id));
 
 function create({ db, body }) {
   const now = nowIso();
-  const id = inserter(db, 'transactions')({
-    ...parseBody(body, linkRefs(db)), pending: false, created_at: now, updated_at: now,
+  const value = parseBody(body, linkRefs(db));
+  const id = inTransaction(db, () => {
+    if (value.import_key !== null) importKeys(db).add(value.import_key, now);
+    return inserter(db, 'transactions')({ ...value, pending: false, created_at: now, updated_at: now });
   });
   return { status: 201, json: respond(db, id) };
 }
@@ -82,8 +87,73 @@ function create({ db, body }) {
 function update({ db, id, body }) {
   const current = requireActive(db, id);
   // Không gửi wallet_id thì giữ ví cũ: chuyển sang ví mặc định sẽ âm thầm làm sai số dư hai ví.
-  updateById(db, 'transactions', id, parseBody(body, linkRefs(db, current.wallet_id)));
+  const value = parseBody(body, { ...linkRefs(db, current.wallet_id), importKey: current.import_key });
+  inTransaction(db, () => {
+    if (value.import_key !== null) importKeys(db).add(value.import_key, nowIso());
+    updateById(db, 'transactions', id, value);
+  });
   return { json: respond(db, id) };
+}
+
+/** Khoá đang gắn với giao dịch chưa bị xoá (kể cả đang chờ xác nhận). */
+const liveKeys = (db) => new Set(db.prepare(
+  'SELECT import_key FROM transactions WHERE import_key IS NOT NULL AND deleted_at IS NULL').all().map((t) => t.import_key));
+
+function checkImport({ db, body }) {
+  const { keys } = requireObject(body);
+  if (!Array.isArray(keys) || keys.length < 1 || keys.length > MAX_IMPORT || !keys.every((k) => k !== null && parseImportKey(k))) {
+    throw invalid({ keys: `Phải là danh sách từ 1 đến ${MAX_IMPORT} khoá, mỗi khoá là chuỗi 1 đến ${MAX_IMPORT_KEY} ký tự.` });
+  }
+  const known = importKeys(db);
+  const live = liveKeys(db);
+  const existing = keys.filter((key) => known.has(parseImportKey(key)));
+  return { json: { existing, deleted: existing.filter((key) => !live.has(parseImportKey(key))) } };
+}
+
+/**
+ * Nhập một lô giao dịch đọc từ sao kê; khoá đã từng nhập thì bỏ qua, kể cả khi giao dịch đó đã bị xoá.
+ * `force`: người dùng chủ động nhập lại những khoản đã xoá, nên chỉ bỏ qua khoá đang có giao dịch mang nó.
+ */
+function importItems({ db, body }) {
+  const { items } = requireObject(body);
+  const invalidInput = {};
+  const force = flag(body, 'force', false, invalidInput);
+  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_IMPORT) {
+    invalidInput.items = `Phải là danh sách từ 1 đến ${MAX_IMPORT} giao dịch.`;
+  }
+  throwIfInvalid(invalidInput);
+  const refs = linkRefs(db);
+  const errors = [];
+  const values = items.map((item, i) => {
+    if (!isObject(item)) {
+      errors.push([`items[${i}]`, 'Phải là một đối tượng.']);
+      return undefined;
+    }
+    const { value, fields } = checkTransaction(item, refs);
+    if (value.import_key === null) fields.import_key = 'Thiếu khoá chống trùng.';
+    for (const [name, message] of Object.entries(fields)) errors.push([`items[${i}].${name}`, message]);
+    return value;
+  });
+  if (errors.length > 0) {
+    throw invalid(Object.fromEntries(errors.slice(0, MAX_REPORTED_ERRORS)), `Có ${errors.length} lỗi; chưa nhập giao dịch nào.`);
+  }
+
+  const imported = inTransaction(db, () => {
+    const known = importKeys(db);
+    const insert = inserter(db, 'transactions');
+    const now = nowIso();
+    const taken = force ? liveKeys(db) : new Set();
+    let count = 0;
+    for (const value of values) {
+      const isNew = known.add(value.import_key, now);
+      if (force ? taken.has(value.import_key) : !isNew) continue;
+      taken.add(value.import_key);
+      insert({ ...value, pending: false, created_at: now, updated_at: now });
+      count++;
+    }
+    return count;
+  });
+  return { json: { imported, skipped: items.length - imported } };
 }
 
 /** Khoản chờ xác nhận bị xoá hẳn (bỏ qua kỳ này); còn lại vào thùng rác. */
@@ -147,6 +217,8 @@ export const transactionRoutes = [
   ['POST', '/api/transactions', create],
   ['GET', '/api/transactions/pending', listPending],
   ['POST', '/api/transactions/bulk', bulk],
+  ['POST', '/api/transactions/import', importItems],
+  ['POST', '/api/transactions/import/check', checkImport],
   ['POST', '/api/transactions/:id/confirm', confirm],
   ['PUT', '/api/transactions/:id', update],
   ['DELETE', '/api/transactions/:id', remove],

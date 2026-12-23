@@ -645,7 +645,7 @@ describe('sao lưu v2', () => {
   it('khôi phục cho lại y nguyên, kể cả thùng rác, pending, hạn mức tổng, lịch', async () => {
     await fill();
     const backup = await snapshot();
-    assert.deepEqual(Object.keys(backup), ['version', 'wallets', 'categories', 'transactions', 'budgets', 'budget_total', 'recurring']);
+    assert.deepEqual(Object.keys(backup), ['version', 'wallets', 'categories', 'transactions', 'budgets', 'budget_total', 'recurring', 'import_keys']);
     assert.ok(!('balance' in backup.wallets[0]) && !('next_date' in backup.recurring[0]));
     assert.equal(backup.transactions.length, 5);
     const before = await balances();

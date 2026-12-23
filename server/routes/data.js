@@ -3,7 +3,7 @@ import { parseCsv, stringifyCsv, unescapeFormula } from '../csv.js';
 import { today } from '../dates.js';
 import { inTransaction } from '../db.js';
 import { invalid } from '../errors.js';
-import { defaultWallet, findAll, inserter, LIVE, nextSortOrder, nowIso } from '../records.js';
+import { defaultWallet, findAll, importKeys, inserter, LIVE, nextSortOrder, nowIso } from '../records.js';
 import { checkTransactionBase, MAX_NAME, queryDateRange, requireObject, throwIfInvalid } from '../validate.js';
 import { getTotalLimit, setTotalLimit } from './budgets.js';
 
@@ -134,16 +134,17 @@ function backup({ db }) {
       budgets: db.prepare('SELECT category_id, monthly_limit FROM budgets ORDER BY category_id').all(),
       budget_total: getTotalLimit(db),
       recurring: all('recurring'),
+      import_keys: db.prepare('SELECT key, created_at FROM import_keys ORDER BY key').all(),
     },
     headers: attachment(`sochitieu-${today()}.json`),
   };
 }
 
 function restore({ db, body }) {
-  const { budgets, budgetTotal, ...tables } = checkBackup(requireObject(body));
+  const { budgets, budgetTotal, importKeys: keys, ...tables } = checkBackup(requireObject(body));
   inTransaction(db, () => {
     db.exec(`DELETE FROM budgets; DELETE FROM budget_total; DELETE FROM transactions; DELETE FROM recurring;
-             DELETE FROM categories; DELETE FROM wallets;`);
+             DELETE FROM categories; DELETE FROM wallets; DELETE FROM import_keys;`);
     // Bảng được tham chiếu phải có trước.
     for (const table of ['wallets', 'categories', 'recurring', 'transactions']) {
       const insert = inserter(db, table);
@@ -152,6 +153,8 @@ function restore({ db, body }) {
     const addBudget = db.prepare('INSERT INTO budgets (category_id, monthly_limit) VALUES (?, ?)');
     for (const b of budgets) addBudget.run(b.category_id, b.monthly_limit);
     if (budgetTotal !== null) setTotalLimit(db, budgetTotal);
+    const known = importKeys(db);
+    for (const { key, created_at } of keys) known.add(key, created_at);
   });
   const count = (table) => tables[table].length;
   return {

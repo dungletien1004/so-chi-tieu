@@ -156,7 +156,7 @@ describe('giao dịch', () => {
   it('tạo, sửa, xoá', async () => {
     const tx = await addTx('2024-02-29', 45000, { note: ' Phở bò ' });
     assert.deepEqual(Object.keys(tx), ['id', 'uid', 'date', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note',
-      'pending', 'recurring_id', 'occurrence_date', 'created_at', 'updated_at']);
+      'pending', 'recurring_id', 'occurrence_date', 'import_key', 'created_at', 'updated_at']);
     assert.equal(tx.note, 'Phở bò');
     assert.equal(new Date(tx.created_at).toISOString(), tx.created_at);
 
@@ -166,7 +166,7 @@ describe('giao dịch', () => {
     assert.equal(updated.body.uid, tx.uid);
     assert.deepEqual(stable(updated.body), {
       ...change, id: tx.id, note: '', created_at: tx.created_at,
-      wallet_id: 1, to_wallet_id: null, pending: false, recurring_id: null, occurrence_date: null,
+      wallet_id: 1, to_wallet_id: null, pending: false, recurring_id: null, occurrence_date: null, import_key: null,
     });
 
     assert.equal((await call('DELETE', `/api/transactions/${tx.id}`)).status, 204);
