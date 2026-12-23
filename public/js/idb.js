@@ -5,8 +5,10 @@ import { addImportKey, packKeys, readBackup, upgradeFromV1 } from './migrate.js'
 
 const VERSION = 5;
 const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'key_packs', 'meta', 'old'];
-const BLOCKED_MS = 4000;
-const SILENT_MS = 8000; // không có phản hồi nào trong ngần này thì báo lỗi thay vì chờ mãi
+// Các hạn dưới đây đếm bằng nhịp một giây chứ không bằng đồng hồ: luồng chính bị nghẽn lâu thì chỉ mất một nhịp, và sự kiện đang chờ kịp tới trước.
+const TICK_MS = 1000;
+const BLOCKED_TICKS = 4;
+const SILENT_TICKS = 8; // không có dấu hiệu gì trong ngần này nhịp thì báo lỗi thay vì chờ mãi
 const NUDGE_MS = 150;
 const wrap = (req) => new Promise((ok, bad) => { req.onsuccess = () => ok(req.result); req.onerror = () => bad(req.error); });
 const failure = (message) => new ApiError(message, { status: 500, code: 'INTERNAL' });
@@ -51,45 +53,65 @@ function createStores(db, tr, from) {
 }
 
 /*
- * Người dùng rời trang lúc sổ đang mở lần đầu: trình duyệt cất trang đó vào bộ nhớ quay lại (bfcache) và đóng băng nó, nên bước tạo sổ
- * không bao giờ chạy xong, và mọi lần mở sau xếp hàng chờ nó mà không có sự kiện nào báo, kể cả sau khi tải lại.
- * Yêu cầu mở đã gửi thì không huỷ được, nên trang đang chờ phải tự gỡ: nudge() gửi một tin, và trình duyệt bỏ hẳn trang bị cất khi có tin tới
- * cho nó. Trình duyệt nào không làm vậy thì còn SILENT_MS: hết hạn thì báo lỗi kèm nút thử lại, không chờ mãi.
+ * Một yêu cầu mở IndexedDB đã gửi thì không huỷ được, và các yêu cầu sau xếp hàng chờ nó mà không nhận sự kiện nào. Hai hệ quả:
+ *
+ * 1. Người dùng rời trang lúc sổ đang mở lần đầu: trình duyệt cất trang đó vào bộ nhớ quay lại (bfcache) và đóng băng nó, nên bước tạo sổ
+ *    không bao giờ chạy xong và mọi lần mở sau chờ mãi, kể cả sau khi tải lại. Trang đang chờ phải tự gỡ: nudge() gửi một tin, và trình duyệt
+ *    bỏ hẳn trang bị cất khi có tin tới cho nó. Trình duyệt nào không làm vậy thì còn SILENT_TICKS.
+ * 2. Sổ bị tab khác giữ, ta báo lỗi, rồi tab kia đóng: chính yêu cầu cũ chạy việc nâng cấp, còn yêu cầu của nút "Thử lại" đứng sau nó. Vì vậy
+ *    các yêu cầu của cùng một sổ dùng chung một `desk`: người đang chờ nhận kết nối từ yêu cầu nào xong trước, và khi có yêu cầu đang nâng cấp,
+ *    ở tab này hay tab khác, thì không ai bị coi là chờ trong im lặng.
  */
+const desks = new Map();
+const deskOf = (name) => {
+  if (!desks.has(name)) desks.set(name, { waiters: new Set(), requests: 0, blocked: false, upgrading: false });
+  return desks.get(name);
+};
+
 let line = null;
 function listen() {
   if (line || !('BroadcastChannel' in globalThis)) return;
   line = new BroadcastChannel('sochitieu-open');
-  line.addEventListener('message', () => {}); // phải có người nghe thì trang bị cất mới bị bỏ khi có tin
+  line.unref?.(); // trong Node (test), kênh đang mở không được giữ tiến trình sống
+  // Phải có người nghe thì trang bị cất mới bị bỏ khi có tin.
+  line.addEventListener('message', ({ data }) => { if (data?.upgrading) stir(desks.get(data.upgrading), data.part); });
 }
 const nudge = () => line?.postMessage('waiting');
 
-const open = (name, onprogress) => new Promise((resolve, reject) => {
-  listen();
+/** Việc nâng cấp còn đang chạy: tính lại hạn cho người đang chờ, và cho họ biết tiến độ (nếu có). */
+function stir(desk, part) {
+  for (const w of desk?.waiters ?? []) {
+    w.quiet = 0;
+    if (part) w.onprogress?.(...part);
+  }
+}
+
+/** Gửi một yêu cầu mở. Kết quả giao cho người chờ lâu nhất, không nhất thiết là người đã gửi. */
+function request(name, desk) {
   const req = indexedDB.open(name, VERSION);
-  let settled = false;
-  const waits = [setTimeout(nudge, NUDGE_MS), setTimeout(() => bad(failure(t('Trình duyệt chưa mở được sổ. Dữ liệu của bạn không bị ảnh hưởng. Hãy thử lại; nếu vẫn vậy, đóng các tab Sổ Chi Tiêu khác.'))), SILENT_MS)];
-  const heard = () => waits.forEach(clearTimeout);
-  const bad = (e) => { settled = true; heard(); reject(e); };
-  const ok = (db) => {
-    heard();
-    if (settled) { db.close(); return; } // đã báo lỗi rồi mới mở được: nhả ra, lần thử lại sẽ mở kết nối riêng
-    settled = true;
-    resolve(db);
-  };
-  let upgrading = false;
+  let old = false; // đang nâng cấp một sổ đã có, chứ không phải tạo sổ mới
   let cause = null;
-  let blocked = null;
+  let beat;
+  desk.requests++;
+  const over = () => {
+    clearInterval(beat);
+    desk.requests--;
+    desk.blocked = desk.upgrading = false;
+    stir(desk);
+  };
   req.onupgradeneeded = (e) => {
-    heard(); // từ đây có tiến độ, và lỗi thì có onerror
-    clearTimeout(blocked);
     const tr = req.transaction;
-    upgrading = e.oldVersion > 0;
+    old = e.oldVersion > 0;
+    desk.blocked = false;
+    desk.upgrading = true;
+    // Đọc, đối chiếu và ghi xuống đĩa không có phần trăm, nên còn báo đều đặn là "vẫn đang chạy". Trang bị đóng băng thì nhịp này dừng.
+    const alive = (part) => { stir(desk, part); line?.postMessage({ upgrading: name, part }); };
+    if (old) beat = setInterval(alive, TICK_MS);
     createStores(req.result, tr, e.oldVersion);
-    if (!upgrading) return;
+    if (!old) return;
     // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản cũ.
     const upgrade = { 1: upgradeFromV1, 2: addImportKey, 3: packKeys, 4: packKeys }[e.oldVersion];
-    upgrade(operations(tr), { onprogress }).then(() => {
+    upgrade(operations(tr), { onprogress: (...part) => alive(part) }).then(() => {
       if (e.oldVersion >= 3) req.result.deleteObjectStore('import_keys'); // đã chuyển sang key_packs
     }).catch((err) => {
       cause = err;
@@ -97,20 +119,42 @@ const open = (name, onprogress) => new Promise((resolve, reject) => {
     });
   };
   req.onsuccess = () => {
-    clearTimeout(blocked);
+    over();
     // Tab khác cần nâng cấp DB: nhường chỗ thay vì chặn nó.
     req.result.onversionchange = () => req.result.close();
-    ok(req.result);
+    const [next] = desk.waiters;
+    if (next) next.ok(req.result); else req.result.close(); // không còn ai chờ
   };
   req.onerror = () => {
-    clearTimeout(blocked);
-    bad(upgrading ? upgradeFailure(name, cause || req.error) : req.error);
+    over();
+    // Còn yêu cầu khác trong hàng thì để nó quyết định.
+    const [next] = desk.waiters;
+    if (next && desk.requests < desk.waiters.size) next.bad(old ? upgradeFailure(name, cause || req.error) : req.error);
   };
-  // Tab chạy bản cũ tự nhường chỗ khi rảnh; chỉ báo khi nó giữ quá lâu.
-  req.onblocked = () => {
-    heard();
-    blocked = setTimeout(() => bad(failure(t('Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.'))), BLOCKED_MS);
+  req.onblocked = () => { desk.blocked = true; stir(desk); };
+}
+
+const open = (name, onprogress) => new Promise((resolve, reject) => {
+  listen();
+  const desk = deskOf(name);
+  const poke = setTimeout(nudge, NUDGE_MS);
+  const done = (settle) => (value) => {
+    clearTimeout(poke);
+    clearInterval(timer);
+    desk.waiters.delete(me);
+    settle(value);
   };
+  const me = { onprogress, quiet: 0, ok: done(resolve), bad: done(reject) };
+  const timer = setInterval(() => {
+    if (desk.upgrading) return;
+    me.quiet++;
+    if (me.quiet % 2 === 0) nudge(); // trang giữ sổ có thể vừa mới bị cất
+    // Tab chạy bản cũ tự nhường chỗ khi rảnh; chỉ báo khi nó giữ quá lâu.
+    if (desk.blocked && me.quiet >= BLOCKED_TICKS) me.bad(failure(t('Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.')));
+    else if (me.quiet >= SILENT_TICKS) me.bad(failure(t('Trình duyệt chưa mở được sổ. Dữ liệu của bạn không bị ảnh hưởng. Hãy thử lại; nếu vẫn vậy, đóng các tab Sổ Chi Tiêu khác.')));
+  }, TICK_MS);
+  desk.waiters.add(me);
+  try { request(name, desk); } catch (e) { me.bad(e); }
 });
 
 /** Lỗi kèm `rescue()`: đọc sổ bản cũ thành file sao lưu, để người dùng có đường lấy dữ liệu ra. */
