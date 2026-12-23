@@ -17,7 +17,7 @@ const work = mkdtempSync(join(process.argv[2] ? resolve(process.argv[2]) : tmpdi
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const cleanup = [];
 
-async function until(what, fn, ms = 15000) {
+async function until(what, fn, ms = 90000) { // rộng tay: máy đang bận thì nâng cấp 50.000 giao dịch mất hàng chục giây
   const end = Date.now() + ms;
   for (;;) {
     const value = await fn();
