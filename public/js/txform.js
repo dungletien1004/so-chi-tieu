@@ -24,10 +24,15 @@ export function typeSwitch(value, onchange, types = ['expense', 'income']) {
       h('span', {}, typeName(v)))));
 }
 
+const removing = new Set(); // bấm đúp nút xoá: cú thứ hai không được báo lỗi "không còn nữa"
 /** Xoá vào thùng rác rồi mời hoàn tác, nên không hỏi lại trước. Hoàn tác là khôi phục đúng bản ghi cũ, giữ nguyên mã. */
 export async function removeTransaction(tx) {
+  if (removing.has(tx.id)) return false;
+  removing.add(tx.id);
+  setTimeout(() => removing.delete(tx.id), 1000);
   try { await api.deleteTransaction(tx.id); } catch (e) { toast(errorText(e), 'bad'); return false; }
   toast(t('Đã xoá giao dịch.'), 'ok', [button(t('Hoàn tác'), async () => {
+    removing.delete(tx.id);
     try { await api.restoreTransaction(tx.id); changed(); } catch (e) { toast(errorText(e), 'bad'); }
   })], 8000);
   changed();
@@ -250,6 +255,7 @@ export async function openTxForm(tx = null, { type: startType, like = null, wall
   for (const e of ['input', 'click', 'focusout']) amount.control.addEventListener(e, () => { if (e === 'input') filled = false; paintSave(); });
   paintSave();
   let sending = false;
+  let idle = null; // xong lượt lưu đang chạy
 
   async function submit(next) {
     if (sending) return;
@@ -273,6 +279,8 @@ export async function openTxForm(tx = null, { type: startType, like = null, wall
     const body = { date: date.input.value, type, amount: a.value, category_id: id, note: note.value.trim(), wallet_id: many ? wallet_id : undefined, to_wallet_id: moving ? to_wallet_id : undefined };
     const freq = repeat && repeat.value;
     sending = true;
+    let free;
+    idle = new Promise((ok) => { free = ok; });
     ctl.lock(true);
     try {
       const done = await busy(next ? more : save, t('Đang lưu…'), () => (tx ? api.updateTransaction(tx.id, body) : addEntry(body)));
@@ -306,6 +314,7 @@ export async function openTxForm(tx = null, { type: startType, like = null, wall
     } finally {
       sending = false;
       paintSave();
+      free();
     }
   }
 
@@ -329,7 +338,15 @@ export async function openTxForm(tx = null, { type: startType, like = null, wall
   const ctl = openDialog({ title: tx ? (type === 'transfer' ? t('Sửa chuyển khoản') : t('Sửa giao dịch')) : t('Ghi khoản mới'), body: form, cls: 'entry' });
   amount.input.focus();
   amount.input.select();
-  const finished = await ctl.closed;
+  // Form để qua đêm: ngày điền sẵn là "hôm nay" thì phải theo ngày mới.
+  const opened = today();
+  const newDay = () => date.set(!tx && date.input.value === opened ? today() : date.input.value);
+  addEventListener('day-changed', newDay);
+  const closed = await ctl.closed;
+  removeEventListener('day-changed', newDay);
+  // Rời màn hình trong lúc đang lưu thì form đóng trước khi lưu xong.
+  const finished = closed || sending;
+  await idle;
   if (!last) return;
   changed();
   if (tx) toast(t('Đã lưu thay đổi.')); else if (finished) savedToast(last, { also, rule });

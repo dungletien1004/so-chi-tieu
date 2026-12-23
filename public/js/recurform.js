@@ -103,6 +103,7 @@ export async function openRecurring(rule = null, { like = null, pending = 0 } = 
   if (!api || document.querySelector('dialog[open]')) return;
   let past;
   try { [past] = await Promise.all([recent(), ensureCategories(), ensureWallets()]); } catch (e) { toast(errorText(e), 'bad'); return; }
+  if (document.querySelector('dialog[open]')) return; // bấm hai lần trong lúc chờ tải
   const from = rule || like;
   const many = manyWallets() || from?.type === 'transfer';
   const v = {

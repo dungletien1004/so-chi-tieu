@@ -70,14 +70,15 @@ export const canon = (text) => (settings.lang === 'en' ? text.replace(/[.,]/g, (
 
 const UNITS = { k: 1e3, 'nghìn': 1e3, 'ngàn': 1e3, tr: 1e6, 'triệu': 1e6, m: 1e6, 'tỷ': 1e9, 'tỉ': 1e9, ty: 1e9, b: 1e9 };
 
-/** "50.000", "50k", "1,5tr", "1,500,000" -> số nguyên; không hiểu được -> null. */
+/** "50.000", "50k", "1,5tr", "1tr2", "1,500,000" -> số nguyên; không hiểu được -> null. */
 export function parseMoney(text) {
   let v = canon(String(text)).toLowerCase().replace(/[\s₫$€£¥₩฿]|vnd|đồng|đ/g, '');
   if (/^\d{1,3}(,\d{3})+$/.test(v)) v = v.replace(/,/g, '');
-  const m = /^(\d[\d.]*)(?:,(\d*))?(k|nghìn|ngàn|triệu|tr|m|tỷ|tỉ|ty|b)?$/.exec(v);
+  const m = /^(\d[\d.]*)(?:,(\d*))?(?:(k|nghìn|ngàn|triệu|tr|m|tỷ|tỉ|ty|b)(\d{1,3})?)?$/.exec(v);
   if (!m) return null;
   const whole = m[1].replace(/\./g, '');
-  const dec = m[2] || '';
+  const dec = m[2] || m[4] || '';
+  if (m[2] !== undefined && m[4]) return null; // "1,5tr2"
   if (m[3]) return Math.round(Number(`${whole}.${dec || 0}`) * UNITS[m[3]]);
   if (dec.length === 3) return Number(whole + dec);
   return dec ? null : Number(whole);

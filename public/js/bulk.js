@@ -89,7 +89,12 @@ export async function bulkWallet(list) {
 /** Thanh thao tác khi đang chọn; trên điện thoại nằm đè lên thanh điều hướng, đúng vùng ngón cái. */
 export function pickBar({ picked, onall, ondone, wallets }) {
   const count = h('strong', { role: 'status' });
-  const act = (name, label, fn, cls = '') => button([icon(name), h('span', {}, label)], async () => { if (await fn(picked())) ondone(); }, `quiet ${cls}`);
+  let running = false;
+  const act = (name, label, fn, cls = '') => button([icon(name), h('span', {}, label)], async () => {
+    if (running) return;
+    running = true;
+    try { if (await fn(picked())) ondone(); } finally { running = false; }
+  }, `quiet ${cls}`);
   const tools = [act('trash', t('Xoá'), bulkDelete, 'danger-text'), act('tag', t('Danh mục', { n: 1 }), bulkCategory), wallets && act('wallet', t('Ví', { n: 1 }), bulkWallet)].filter(Boolean);
   const all = button('', onall, 'quiet slim');
   const el = h('div', { class: 'pickbar', role: 'toolbar', 'aria-label': t('Việc với các khoản đã chọn') },

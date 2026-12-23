@@ -273,7 +273,7 @@ async function scenario(page, base, mode) {
   await page.wait('cả nhóm được gán', () => [2, 3].every((i) => document.getElementById(`bank-cat-${i}`).textContent.includes('Hoá đơn')) && !document.getElementById('bank-group-0') && !document.querySelector('dialog[open]'));
   await page.click('#bank-cat-0');
   await page.click('dialog .cat-more', '🛒');
-  await page.wait('hết hộp', () => !document.querySelector('dialog[open]'));
+  await page.wait('hết hộp', () => !document.querySelector('dialog[open]') && document.getElementById('bank-cat-0').textContent.includes('Mua sắm')) /* hộp thoại đóng rồi một nhịp sau lựa chọn mới được áp */;
   await page.click('#bank-go');
   await page.step('Đã nhập 4 khoản');
   await page.click('#bank-again');

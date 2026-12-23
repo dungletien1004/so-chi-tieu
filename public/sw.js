@@ -1,6 +1,6 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = '4354c008f6c3';
+const VERSION = '6f7675946c49';
 const SHELL = [
   './',
   './css/app.css',
@@ -119,6 +119,9 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
   const path = url.pathname.slice(scope.pathname.length);
   if (path === 'api' || path.startsWith('api/')) return; // dữ liệu không bao giờ qua cache
-  const key = e.request.mode === 'navigate' ? './' : e.request;
-  e.respondWith(caches.open(CACHE).then((c) => c.match(key, { ignoreSearch: true })).then((hit) => hit || fetch(e.request)));
+  // Sổ chỉ nằm ở './' (mọi màn hình dùng hash). Trang khác cùng địa chỉ, như trang giới thiệu, phải lấy đúng trang đó; mất mạng mới mở sổ thay.
+  const opening = e.request.mode === 'navigate';
+  const key = opening && (path === '' || path === 'index.html') ? './' : e.request;
+  e.respondWith(caches.open(CACHE).then(async (c) => (await c.match(key, { ignoreSearch: true }))
+    || fetch(e.request).catch(async (err) => { const book = opening && await c.match('./'); if (book) return book; throw err; })));
 });

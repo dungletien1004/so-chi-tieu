@@ -51,11 +51,13 @@ function firstEntry() {
       const tx = await busy(save, t('Đang lưu…'), () => addEntry(body));
       changed();
       savedToast(tx);
+      // Xong thì giữ `sending`: màn hình này sắp được thay, Enter lần nữa trong lúc đó không được ghi thêm khoản.
     } catch (e) {
+      sending = false;
       if (e.name !== 'ApiError') console.error(e);
       err.textContent = errorText(e);
       err.hidden = false;
-    } finally { sending = false; }
+    }
   }
   const save = h('button', { type: 'submit', class: 'btn primary' }, t('Ghi'));
   const chips = h('div', { class: 'chips' }, list.map((text) => button(text, () => {

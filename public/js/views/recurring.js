@@ -26,7 +26,8 @@ export const nameOf = (x) => x.note || face(x).name;
 /* ---------- Chờ xác nhận ---------- */
 async function confirmOne(x, body, btn) {
   try {
-    await busy(btn, t('Đang lưu…'), () => api.confirmTransaction(x.id, body));
+    if (!await busy(btn, t('Đang lưu…'), () => api.confirmTransaction(x.id, body))) return; // đang ghi rồi
+    btn.setAttribute('aria-busy', 'true'); // đã xong: khoá tới khi danh sách mới hiện ra
     toast(t('Đã ghi {amount}, {category}.', { amount: money(x.amount), category: nameOf(x) }));
     changed();
   } catch (e) { toast(errorText(e), 'bad'); changed(); }
@@ -56,7 +57,8 @@ async function skip(x) {
 async function confirmAll(list, btn) {
   let left = 0;
   let last;
-  await busy(btn, t('Đang lưu…'), async () => { for (const x of list) try { await api.confirmTransaction(x.id); } catch (e) { left++; last = e; } });
+  if (!await busy(btn, t('Đang lưu…'), async () => { for (const x of list) try { await api.confirmTransaction(x.id); } catch (e) { left++; last = e; } return true; })) return; // đang ghi rồi
+  btn.setAttribute('aria-busy', 'true');
   if (left) toast(t('Đã ghi {ok} khoản, còn {n} khoản chưa ghi được: {why}', { ok: list.length - left, n: left, why: errorText(last) }), 'bad');
   else toast(t('Đã ghi {n} khoản.', { n: list.length }));
   changed();

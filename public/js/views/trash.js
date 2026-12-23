@@ -17,7 +17,8 @@ function row(x) {
   const back = button(t('Khôi phục'), async () => {
     err.hidden = true;
     try {
-      await busy(back, t('Đang khôi phục…'), () => api.restoreTransaction(x.id));
+      if (!await busy(back, t('Đang khôi phục…'), () => api.restoreTransaction(x.id))) return; // đang làm rồi
+      back.setAttribute('aria-busy', 'true');
       toast(t('Đã khôi phục khoản này.'));
       changed();
     } catch (e) {

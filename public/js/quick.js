@@ -86,7 +86,7 @@ export function createQuickBar() {
   let set = {}; // những phần người dùng đã sửa trong thẻ xem trước; gõ tiếp ở ô trên không đè lên
   let sending = false;
 
-  const line = quickLine({ id: 'quick', placeholder: t('Ví dụ: {text}', { text: examples().hint }), onchange: () => { err.hidden = true; line.input.removeAttribute('aria-invalid'); paint(); }, onsubmit: () => submit() });
+  const line = quickLine({ id: 'quick', placeholder: t('Ví dụ: {text}', { text: examples().hint }), onchange: () => { err.hidden = true; line.input.removeAttribute('aria-invalid'); retyped(); paint(); }, onsubmit: () => submit() });
   const err = h('p', { class: 'field-error', id: 'quick-err', role: 'alert', hidden: true });
   const hint = h('p', { class: 'hint', id: 'quick-hint' }, settings.currency === 'VND'
     ? t('Gõ rồi nhấn Enter. Có thể kèm ngày: “hôm qua grab 52k”, “t7 siêu thị 450k”.')
@@ -122,6 +122,13 @@ export function createQuickBar() {
       body: { date: set.date || p.date || today(), type: c?.type || p.type || 'expense', amount: own ? set.amount : p.amount, category_id: c?.id ?? null, note: text,
         ...(many && { wallet_id: set.wallet_id || read.wallet_id || lastWallet(past, activeWallets()) }) },
     };
+  }
+  let typed = '';
+  /** Bôi đen cả dòng rồi gõ dòng khác thì số tiền, danh mục đã sửa cho dòng cũ không được bám theo. */
+  function retyped() {
+    const now = line.input.value;
+    if (typed.length > 1 && (now.length < 2 || (now[0] !== typed[0] && now.at(-1) !== typed.at(-1)))) set = {};
+    typed = now;
   }
   /** Không ghi đè ô mà người dùng đang gõ dở. */
   const put = (control, value) => { if (document.activeElement !== control) control.value = value; };

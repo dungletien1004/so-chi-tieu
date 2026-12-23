@@ -1,11 +1,11 @@
 // Cài đặt trên thiết bị này. Chạy được cả trong Node (không có localStorage) để test.
-const mem = new Map();
+const mem = new Map(); // những gì localStorage không nhận
 export function readSetting(key) {
-  try { return localStorage.getItem('sct-' + key); } catch { return mem.get(key) ?? null; }
+  if (mem.has(key)) return mem.get(key);
+  try { return localStorage.getItem('sct-' + key); } catch { return null; }
 }
 export function writeSetting(key, value) {
-  mem.set(key, value);
-  try { localStorage.setItem('sct-' + key, value); } catch { /* chỉ nhớ trong phiên này */ }
+  try { localStorage.setItem('sct-' + key, value); mem.delete(key); } catch { mem.set(key, value); /* chỉ nhớ trong phiên này */ }
 }
 
 export const LANGS = { vi: 'Tiếng Việt', en: 'English' };

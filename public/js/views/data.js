@@ -7,7 +7,7 @@ import { t } from '../i18n.js';
 import { iosSteps, iosWarning } from '../notices.js';
 import { askToPersist, browserName, isIosTab, persisted, requestPersist } from '../persist.js';
 import { closeSample } from '../samplebook.js';
-import { changed, manyWallets, runDue, tryWallets } from '../store.js';
+import { changed, manyWallets, replaced, runDue, tryWallets } from '../store.js';
 import { busy, button, confirmDialog, download, errorBox, field, showErrors, toast } from '../ui.js';
 
 /** Trình duyệt có cam kết giữ dữ liệu hay không, kèm nút xin nếu chưa. */
@@ -84,7 +84,7 @@ async function restoreFrom(pick) {
   askToPersist();
   await runDue({ force: true }).catch(console.error); // file cũ có thể có khoản định kỳ đã đến hạn
   toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(info.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
-  changed();
+  replaced();
 }
 export const restorePicker = (label, cls = '') => filePicker(label, '.json,.txt,application/json,text/plain', restoreFrom, cls);
 
@@ -133,14 +133,16 @@ const statementSection = () => h('section', { class: 'card' }, h('h2', {}, t('Nh
 function importSection() {
   const err = errorBox();
   const pick = filePicker(t('Chọn file…'), '.csv,text/csv', async (file) => {
+    if (pick.classList.contains('busy')) return; // CSV không chống trùng, nên không để hai lượt nhập chạy chồng nhau
+    pick.classList.add('busy');
     err.hidden = true;
     let text;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch {
       showErrors({}, err, {}, t('File không phải mã hoá UTF-8. Trong Excel, chọn lưu dạng “CSV UTF-8”.'));
+      pick.classList.remove('busy');
       return;
     }
     try {
-      pick.classList.add('busy');
       const res = await api.importCsv(text);
       if (res.imported) askToPersist();
       lastImport = { name: file.name, ...res };
@@ -174,7 +176,7 @@ function wipeSection() {
         title: t('Xoá sạch dữ liệu?'), message: h('p', {}, t('Không hoàn tác được. Nếu còn cần, hãy tải file sao lưu trước.')),
         consent: t('Tôi hiểu toàn bộ sổ sẽ bị xoá'), confirmLabel: t('Xoá sạch'), action: api.wipe,
       });
-      if (done) { lastImport = null; forgetBank(); setLastBackup(''); toast(t('Đã xoá sạch dữ liệu.')); changed(); }
+      if (done) { lastImport = null; forgetBank(); setLastBackup(''); toast(t('Đã xoá sạch dữ liệu.')); replaced(); }
     }, 'danger-text')));
 }
 

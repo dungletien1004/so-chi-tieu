@@ -6,12 +6,13 @@ import { askToPersist } from './persist.js';
 
 let list = null;
 let purses = null;
+let stale = false; // `list` có thể đã cũ: vẫn dùng để vẽ, nhưng mở form thì phải tải lại
 
 export async function loadCategories(signal) {
-  list = await api.categories(signal);
-  return list;
+  stale = false;
+  try { return (list = await api.categories(signal)); } catch (e) { stale = true; throw e; }
 }
-export const ensureCategories = () => (list ? Promise.resolve(list) : loadCategories());
+export const ensureCategories = () => (list && !stale ? Promise.resolve(list) : loadCategories());
 export const allCategories = () => list || [];
 export const categoriesOf = (type) => (list || []).filter((c) => c.type === type);
 /** Danh mục để chọn cho khoản mới: bỏ những danh mục người dùng đã ẩn. */
@@ -112,14 +113,31 @@ export async function addEntry(body) {
 const channel = 'BroadcastChannel' in globalThis ? new BroadcastChannel('sochitieu') : null;
 export function changed() {
   past = pursesJob = null;
+  stale = true;
   window.dispatchEvent(new Event('data-changed'));
   if (!inSample()) channel?.postMessage('changed');
 }
+/** Vừa khôi phục hoặc xoá sạch: mọi mã đang nhớ (form đang mở, lời mời hoàn tác) có thể trỏ sang thứ khác, ở tab này và các tab khác. */
+export function replaced() {
+  window.dispatchEvent(new Event('book-replaced'));
+  if (!inSample()) channel?.postMessage('replaced');
+  changed();
+}
+/** Đang có hộp thoại thì chờ đóng rồi mới vẽ lại, để không giật form khỏi tay người dùng mà cũng không để lại màn hình cũ. */
+let waiting = false;
+function tell() {
+  if (!document.querySelector('dialog[open]')) { window.dispatchEvent(new Event('data-changed')); return; }
+  if (waiting) return;
+  waiting = true;
+  document.addEventListener('close', () => { waiting = false; tell(); }, { capture: true, once: true });
+}
 /** Vừa đổi sang sổ khác (sổ mẫu và ngược lại): quên mọi thứ đã tải. */
 export function forget() { list = past = purses = pursesJob = null; ranOn = ''; }
-channel?.addEventListener('message', () => {
+channel?.addEventListener('message', ({ data }) => {
   if (inSample()) return; // khi quay về sổ thật, mọi thứ được tải lại
+  if (data === 'replaced') { window.dispatchEvent(new Event('book-replaced')); return; } // 'changed' tới ngay sau
   past = pursesJob = null;
-  if (!document.querySelector('dialog[open]')) window.dispatchEvent(new Event('data-changed'));
+  stale = true;
+  tell();
 });
 channel?.unref?.(); // chỉ có trong Node: để tiến trình test tự kết thúc
