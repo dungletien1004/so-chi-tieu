@@ -1,7 +1,8 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addMonths, currentMonth, monthDays, today as localToday } from './dates.js';
-import { DEFAULT_CATEGORIES, defaultDbPath, inTransaction, openDb } from './db.js';
+import { DEFAULT_CATEGORIES, DEFAULT_WALLET, defaultDbPath, inTransaction, openDb } from './db.js';
+import { findAll, inserter, nextSortOrder, nowIso } from './records.js';
 
 const BUDGETS = {
   'Ăn uống': 5_000_000,
@@ -10,6 +11,29 @@ const BUDGETS = {
   'Giải trí': 1_000_000,
   'Hoá đơn': 1_300_000,
 };
+
+const CASH = DEFAULT_WALLET.name;
+const BANK = 'Ngân hàng';
+const EWALLET = 'Ví điện tử';
+const WALLETS = [
+  DEFAULT_WALLET,
+  { name: BANK, type: 'bank', icon: '🏦', color: '#0ea5e9', initial_balance: 15_000_000, archived: false, include_in_total: true },
+  { name: EWALLET, type: 'ewallet', icon: '📱', color: '#ec4899', initial_balance: 500_000, archived: false, include_in_total: true },
+];
+
+/** Các khoản không có ở đây được trả bằng tiền mặt. */
+const WALLET_BY_CATEGORY = {
+  'Lương': BANK, 'Thưởng': BANK, 'Đầu tư': BANK, 'Nhà ở': BANK, 'Hoá đơn': BANK, 'Giáo dục': BANK, 'Khác': BANK,
+  'Mua sắm': EWALLET, 'Giải trí': EWALLET,
+};
+
+// Kỳ đầu tiên luôn sau hôm nay, vì các tháng trước đã có sẵn trong giao dịch mẫu.
+const RECURRING = [
+  { day: 1, type: 'expense', category: 'Nhà ở', wallet: BANK, amount: 4_500_000, note: 'Tiền thuê nhà', mode: 'confirm' },
+  { day: 5, type: 'income', category: 'Lương', wallet: BANK, amount: 18_500_000, note: 'Lương', mode: 'confirm' },
+  { day: 10, type: 'expense', category: 'Hoá đơn', wallet: BANK, amount: 220_000, note: 'Internet cáp quang', mode: 'auto' },
+  { day: 1, type: 'transfer', wallet: BANK, toWallet: EWALLET, amount: 2_000_000, note: 'Nạp ví điện tử', mode: 'auto' },
+];
 
 /** Bộ sinh số giả ngẫu nhiên có hạt giống, để dữ liệu mẫu giống nhau giữa các lần chạy. */
 function mulberry32(seed) {
@@ -33,12 +57,19 @@ export function generateTransactions(today = localToday()) {
     if (date > today) return;
     const minute = String(between(0, 59, 1)).padStart(2, '0');
     out.push({
-      date, type, category, amount, note,
+      date, type, category, amount, note, wallet: WALLET_BY_CATEGORY[category] ?? CASH,
       created_at: new Date(`${date}T${String(hour).padStart(2, '0')}:${minute}:00`).toISOString(),
     });
   };
   const spend = (date, hour, category, [note, min, max]) =>
     add(date, hour, 'expense', category, between(min, max), note);
+
+  const transfer = (date, toWallet, amount, note) => {
+    if (date > today) return;
+    out.push({
+      date, type: 'transfer', amount, note, wallet: BANK, toWallet, created_at: new Date(`${date}T07:00:00`).toISOString(),
+    });
+  };
 
   const last = today.slice(0, 7);
   for (let i = 6; i >= 0; i--) {
@@ -46,6 +77,12 @@ export function generateTransactions(today = localToday()) {
     const monthNo = Number(month.slice(5));
     const billed = Number(addMonths(month, -1).slice(5));
     const day = (d) => `${month}-${String(d).padStart(2, '0')}`;
+
+    // Rút tiền mặt, nạp ví điện tử: chuyển khoản giữa các ví, không phải thu/chi
+    transfer(day(1), CASH, 6_000_000, 'Rút tiền ATM');
+    transfer(day(1), EWALLET, 2_000_000, 'Nạp ví điện tử');
+
+    if (i === 1) add(day(28), 21, 'adjustment', undefined, -35_000, 'Khớp lại với tiền mặt thực tế');
 
     // Các khoản cố định hằng tháng
     add(day(1), 9, 'expense', 'Nhà ở', 4_500_000, `Tiền thuê nhà tháng ${monthNo}`);
@@ -87,32 +124,65 @@ export function generateTransactions(today = localToday()) {
   return out;
 }
 
-/** Trả { transactions, budgets } đã thêm; ném lỗi nếu DB đã có giao dịch mà không có force. */
-export function seedDb(db, { force = false, today } = {}) {
+/** Ngày `day` gần nhất sau hôm nay. */
+const nextMonthlyDay = (day, today) => {
+  const date = (month) => `${month}-${String(day).padStart(2, '0')}`;
+  const month = today.slice(0, 7);
+  return date(month) > today ? date(month) : date(addMonths(month, 1));
+};
+
+/** Trả số lượng đã thêm; ném lỗi nếu DB đã có giao dịch mà không có force. */
+export function seedDb(db, { force = false, today = localToday() } = {}) {
   const { n } = db.prepare('SELECT COUNT(*) AS n FROM transactions').get();
   if (n > 0 && !force) {
     throw new Error(`Cơ sở dữ liệu đã có ${n} giao dịch nên không tạo dữ liệu mẫu. Dùng --force để vẫn THÊM dữ liệu mẫu (không xoá dữ liệu cũ).`);
   }
   const rows = generateTransactions(today);
   return inTransaction(db, () => {
-    const find = db.prepare('SELECT id FROM categories WHERE name = ? AND type = ?');
-    const addCategory = db.prepare('INSERT INTO categories (name, type, color, icon) VALUES (?, ?, ?, ?)');
-    const ids = new Map(DEFAULT_CATEGORIES.map(([name, type, color, icon]) => [
+    const now = nowIso();
+    const add = { categories: inserter(db, 'categories'), wallets: inserter(db, 'wallets'), recurring: inserter(db, 'recurring'), transactions: inserter(db, 'transactions') };
+    const findCategory = db.prepare('SELECT id FROM categories WHERE name = ? AND type = ?');
+    const categories = new Map(DEFAULT_CATEGORIES.map(([name, type, color, icon]) => [
       `${type}:${name}`,
-      find.get(name, type)?.id ?? addCategory.run(name, type, color, icon).lastInsertRowid,
+      findCategory.get(name, type)?.id ?? add.categories({
+        name, type, color, icon, hidden: false, sort_order: nextSortOrder(db, 'categories', type), updated_at: now,
+      }),
     ]));
+    const findWallet = db.prepare('SELECT id FROM wallets WHERE name = ?');
+    const wallets = new Map(WALLETS.map((wallet) => [
+      wallet.name,
+      findWallet.get(wallet.name)?.id ?? add.wallets({ ...wallet, sort_order: nextSortOrder(db, 'wallets'), updated_at: now }),
+    ]));
+    const links = (r) => ({
+      category_id: r.category ? categories.get(`${r.type}:${r.category}`) : null,
+      wallet_id: wallets.get(r.wallet),
+      to_wallet_id: r.toWallet ? wallets.get(r.toWallet) : null,
+    });
 
-    const insert = db.prepare(`
-      INSERT INTO transactions (date, type, amount, category_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
     rows.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
-    for (const r of rows) insert.run(r.date, r.type, r.amount, ids.get(`${r.type}:${r.category}`), r.note, r.created_at);
+    for (const r of rows) {
+      add.transactions({
+        date: r.date, type: r.type, amount: r.amount, note: r.note, ...links(r),
+        pending: false, created_at: r.created_at, updated_at: r.created_at,
+      });
+    }
 
     let budgets = 0;
     const addBudget = db.prepare('INSERT INTO budgets (category_id, monthly_limit) VALUES (?, ?) ON CONFLICT DO NOTHING');
     for (const [name, limit] of Object.entries(BUDGETS)) {
-      budgets += Number(addBudget.run(ids.get(`expense:${name}`), limit).changes);
+      budgets += Number(addBudget.run(categories.get(`expense:${name}`), limit).changes);
     }
-    return { transactions: rows.length, budgets };
+
+    // Thêm lần nữa (--force) thì không nhân đôi khoản định kỳ: chúng còn tiếp tục sinh giao dịch về sau.
+    const rules = findAll(db, 'recurring').length > 0 ? [] : RECURRING;
+    for (const r of rules) {
+      add.recurring({
+        type: r.type, amount: r.amount, note: r.note, ...links(r), freq: 'monthly', interval: 1,
+        start_date: nextMonthlyDay(r.day, today), end_date: null, max_count: null, mode: r.mode, active: true,
+        last_generated: null, generated_count: 0, updated_at: now,
+      });
+    }
+    return { transactions: rows.length, budgets, wallets: wallets.size, recurring: rules.length };
   });
 }
 
@@ -120,7 +190,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const db = openDb();
   try {
     const result = seedDb(db, { force: process.argv.includes('--force') });
-    console.log(`Đã thêm ${result.transactions} giao dịch mẫu (${addMonths(currentMonth(), -6)} đến nay) và ${result.budgets} hạn mức vào ${defaultDbPath()}`);
+    console.log(`Đã thêm ${result.transactions} giao dịch mẫu (${addMonths(currentMonth(), -6)} đến nay), ${result.budgets} hạn mức và ${result.recurring} khoản định kỳ, trong ${result.wallets} ví, vào ${defaultDbPath()}`);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;

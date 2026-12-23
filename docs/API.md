@@ -116,7 +116,7 @@ budgets(category_id INTEGER PK FK, monthly_limit INTEGER > 0)   -- hạn mức �
 
 # Phiên bản 2 của hợp đồng (ví, chuyển khoản, thùng rác, định kỳ)
 
-Phần này **bổ sung và ghi đè** phần trên khi có khác biệt. Cả hai adapter (server và trình duyệt) phải cho cùng kết quả. Căn cứ: nghiên cứu người dùng — số dư sai và chuyển khoản bị tính thành thu/chi là lý do mất niềm tin hàng đầu; xoá nhầm không hoàn tác được; nhập lặp lại các khoản cố định gây bỏ cuộc.
+Phần này **bổ sung và ghi đè** phần trên khi có khác biệt. Cả hai adapter (server và trình duyệt) phải cho cùng kết quả; hành vi chi tiết nằm ở mục "Ghi chú diễn giải v2" cuối tài liệu. Căn cứ: nghiên cứu người dùng — số dư sai và chuyển khoản bị tính thành thu/chi là lý do mất niềm tin hàng đầu; xoá nhầm không hoàn tác được; nhập lặp lại các khoản cố định gây bỏ cuộc.
 
 ## Nguyên tắc
 
@@ -167,7 +167,7 @@ Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at
 | POST | `/api/wallets` | `{name,type,icon,color,initial_balance?=0,include_in_total?=true}` -> 201 |
 | PUT | `/api/wallets/:id` | như POST + `archived?` . Không được lưu trữ ví cuối cùng còn hoạt động (409) |
 | PUT | `/api/wallets/order` | `{ids:[...]}` đủ mọi ví -> `Wallet[]` |
-| DELETE | `/api/wallets/:id` | 204; 409 nếu còn giao dịch chưa xoá hoặc quy tắc định kỳ dùng ví, hoặc là ví cuối cùng. Giao dịch của ví đang nằm trong thùng rác thì bị xoá hẳn theo. |
+| DELETE | `/api/wallets/:id` | 204; 409 nếu còn giao dịch chưa xoá hoặc quy tắc định kỳ dùng ví, hoặc là ví cuối cùng còn hoạt động. Giao dịch của ví đang nằm trong thùng rác thì bị xoá hẳn theo. |
 
 ### Giao dịch (thay đổi)
 - `POST/PUT` nhận thêm `wallet_id?`, `to_wallet_id?` theo bảng quy tắc trên.
@@ -181,7 +181,7 @@ Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at
 | Method | Path | Ghi chú |
 |---|---|---|
 | GET | `/api/trash` | `{ items: Transaction[] (có deleted_at), total }` mới xoá trước |
-| POST | `/api/trash/:id/restore` | -> Transaction. 409 nếu danh mục/ví của nó không còn |
+| POST | `/api/trash/:id/restore` | -> Transaction. 404 nếu không nằm trong thùng rác |
 | DELETE | `/api/trash/:id` | xoá hẳn, 204 |
 | DELETE | `/api/trash` | xoá hẳn tất cả, 204 |
 
@@ -195,7 +195,7 @@ Xoá danh mục: 409 nếu còn giao dịch **chưa xoá** hoặc quy tắc đ�
 
 ### Ngân sách (bổ sung)
 - `GET /api/budgets/total?month=` -> `{ monthly_limit: number|null, spent }` (`spent` = tổng chi tháng đó, mọi danh mục).
-- `PUT /api/budgets/total` `{monthly_limit}` -> `{monthly_limit}`; `DELETE /api/budgets/total` -> 204.
+- `PUT /api/budgets/total` `{monthly_limit}` -> `{monthly_limit}`; `DELETE /api/budgets/total` -> 204, 404 nếu chưa đặt.
 
 ### Báo cáo (thay đổi)
 - `summary` và `trend` nhận thêm `wallet_id?` để chỉ tính thu/chi của một ví. Transfer và adjustment không bao giờ xuất hiện trong báo cáo.
@@ -205,15 +205,15 @@ Xoá danh mục: 409 nếu còn giao dịch **chưa xoá** hoặc quy tắc đ�
 |---|---|---|
 | GET | `/api/recurring` | `Recurring[]`, mỗi cái có thêm `next_date` (null nếu đã hết) |
 | POST | `/api/recurring` | 201. Validate theo bảng quy tắc loại giao dịch (không có adjustment) |
-| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400) |
+| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400). Khi bật lại (`active` false → true) nhận thêm `resume_from?` để bỏ qua các kỳ trong lúc tạm dừng |
 | DELETE | `/api/recurring/:id` | 204; giao dịch đã sinh được giữ, `recurring_id` của chúng thành null; giao dịch pending của quy tắc bị xoá |
-| POST | `/api/recurring/run` | body `{ today: 'YYYY-MM-DD' }` -> `{ created, pending }` (số giao dịch tạo mới trong lần gọi này, và tổng số đang pending). Idempotent. |
+| POST | `/api/recurring/run` | body `{ today: 'YYYY-MM-DD' }` -> `{ created, pending }` (số giao dịch tạo mới trong lần gọi này, và tổng số đang pending). Idempotent. Mỗi lần tối đa 1000 kỳ mỗi quy tắc: client gọi lặp tới khi `created = 0` |
 | GET | `/api/recurring/upcoming?from&to` | `[{ recurring_id, date, type, amount, category_id, wallet_id, to_wallet_id, note }]` các kỳ **chưa sinh** trong khoảng (tối đa 366 ngày, 500 phần tử), tăng dần theo ngày |
 
 Quy tắc lịch (phải giống nhau từng ngày ở hai adapter):
 - Kỳ thứ n (n = 0, 1, 2…) tính **từ `start_date`**, không cộng dồn từ kỳ trước: daily = start + n·interval ngày; weekly = start + 7·n·interval ngày; monthly = cùng ngày-trong-tháng của start sau n·interval tháng, nếu tháng đó không có ngày ấy thì lấy ngày cuối tháng (31/1 → 28/2 → 31/3); yearly tương tự với 29/2 → 28/2 ở năm không nhuận.
-- Hết khi vượt `end_date` (bao gồm) hoặc đủ `max_count` kỳ.
-- `run` sinh **mọi** kỳ có ngày ≤ `today` và > `last_generated` (tối đa 1000 kỳ mỗi quy tắc mỗi lần), cập nhật `last_generated`, `generated_count`. Quy tắc `active = 0` không sinh và không tính upcoming. Giao dịch sinh ra có `recurring_id`, `occurrence_date`, `date = occurrence_date`, `pending = (mode === 'confirm')`.
+- Hết khi vượt `end_date` (bao gồm) hoặc đã sinh đủ `max_count` kỳ (kỳ bị bỏ qua không tính).
+- `run` sinh **mọi** kỳ có ngày ≤ `today` và > `last_generated` (tối đa 1000 kỳ mỗi quy tắc mỗi lần), cập nhật `last_generated`, `generated_count`. `last_generated` là kỳ cuối đã sinh **hoặc đã bỏ qua** khi bật lại. Quy tắc `active = 0` không sinh và không tính upcoming. Giao dịch sinh ra có `recurring_id`, `occurrence_date`, `date = occurrence_date`, `pending = (mode === 'confirm')`.
 - `next_date` = kỳ đầu tiên chưa sinh.
 
 ### CSV & sao lưu (thay đổi)
@@ -221,3 +221,122 @@ Quy tắc lịch (phải giống nhau từng ngày ở hai adapter):
 - Import nhận cả header 5 cột cũ (ví mặc định). Tên ví chưa có thì tự tạo (type `other`, icon 👛, màu `#64748b`, số dư ban đầu 0).
 - Backup `version: 2`: `{ version: 2, exported_at, wallets, categories, transactions (kể cả thùng rác và pending, đủ mọi trường), budgets, budget_total: number|null, recurring }`.
 - Restore nhận `version` 1 hoặc 2. Bản 1: tạo ví mặc định, gán mọi giao dịch vào đó, sinh `uid`. Trả `{ wallets, categories, transactions, budgets, recurring }` (số lượng).
+
+## Ghi chú diễn giải v2
+
+Mục này dành cho người cài adapter trình duyệt. Nó ghi hành vi chính xác của server ở những chỗ các bảng trên chưa nói hết; khi hai nơi khác nhau, mục này đúng hơn. Mã tham chiếu: `server/schedule.js` (lịch, hàm thuần), `server/validate.js` (từng trường), `server/backup.js` (restore), `server/records.js` (thứ tự trường), `test/v2.test.js` (ví dụ cho hầu hết hành vi).
+
+Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A → B" nghĩa là kiểm tra A trước, A lỗi thì không xét B. Các lỗi trường không có mũi tên ở giữa được gom hết trong một phản hồi. Câu chữ của `message` không cần giống nhau.
+
+### Chung
+- Cờ (`archived`, `include_in_total`, `hidden`, `pending`, `active`) luôn trả `true`/`false`, kể cả trong backup. Đầu vào nhận `true`/`false`/`1`/`0`; giá trị khác, kể cả `null`, là lỗi ở chính trường đó.
+- PUT **giữ giá trị đang có** khi không gửi các trường: `wallet_id`, `initial_balance`, `include_in_total`, `archived`, `hidden`, `active`, `end_date`, `max_count`. Lý do: client cũ không biết các trường này không được làm đổi số dư. Ngoại lệ:
+  - `wallet_id: null` cũng giữ ví đang có.
+  - `end_date: null`, `max_count: null` xoá giới hạn.
+  - `note` không gửi hoặc `null` thì thành `''`.
+- Ví mặc định = ví `archived = false` có `sort_order` nhỏ nhất, bằng nhau thì id nhỏ nhất. Dùng khi POST không gửi `wallet_id` hoặc gửi `null`.
+- Body rỗng chỉ dùng được ở `POST /transactions/:id/confirm` và `POST /trash/:id/restore`. Endpoint khác cần body mà nhận body rỗng, không phải JSON, hoặc không phải đối tượng: 400 `VALIDATION` với `fields` rỗng.
+- `updated_at` đổi ở mọi lần ghi, gồm xoá mềm, khôi phục, gộp, xác nhận, và khi `run` cập nhật quy tắc. Riêng hai endpoint `order` chỉ ghi những dòng thực sự đổi `sort_order`.
+- Mã tự cấp luôn lớn hơn mọi mã từng có trong bảng đó, kể cả mã đã xoá và mã có trước khi restore.
+- PUT/DELETE theo id: 404 → lỗi trường → 409.
+
+### Bảng quy tắc loại giao dịch (dùng chung cho giao dịch và quy tắc định kỳ)
+- `wallet_id` không tồn tại hoặc không phải số: (`wallet_id`).
+- `transfer`/`adjustment` có `category_id` khác null: (`category_id`). `income`/`expense` thiếu, không tồn tại, hoặc khác type: (`category_id`).
+- `transfer` thiếu `to_wallet_id`, ví đến không tồn tại, hoặc trùng ví đi (kể cả khi ví đi là ví mặc định được điền tự động): (`to_wallet_id`). Loại khác mà có `to_wallet_id` khác null: (`to_wallet_id`).
+- `amount`: |x| ≤ 10^12; `adjustment` nguyên khác 0, loại khác nguyên dương: (`amount`).
+- `type` không dùng được ở ngữ cảnh đó: (`type`). Các trường khác khi ấy vẫn được xét, nhưng lỏng hơn: `amount` phải là số nguyên dương, `category_id` chỉ cần tồn tại, `to_wallet_id` bỏ qua. Ví dụ POST giao dịch với `{}` báo `date, type, amount, category_id`.
+
+### Ví
+- POST, PUT và `order` đều trả ví kèm `balance`.
+- Ví mới: `sort_order` = lớn nhất + 1, `archived = false`. POST vẫn kiểm tra kiểu của `archived` nếu có gửi, nhưng không dùng giá trị.
+- `name` cắt khoảng trắng hai đầu và chuẩn hoá NFC rồi mới so trùng (phân biệt hoa thường). Trùng: 409.
+- PUT: 404 → lỗi trường → 409 trùng tên → 409 lưu trữ ví cuối cùng còn hoạt động. Lưu lại một ví vốn đã lưu trữ thì không lỗi.
+- DELETE: 404 → 409 nếu không còn ví **đang hoạt động** nào khác (còn ví đã lưu trữ cũng không tính) → 409 nếu còn giao dịch chưa xoá, gồm cả pending, dùng ví làm ví đi hoặc ví đến → 409 nếu có quy tắc định kỳ dùng ví.
+- Ghi giao dịch vào ví đã lưu trữ vẫn được khi gửi rõ `wallet_id`; giao diện tự ẩn ví đó khỏi danh sách chọn.
+- `PUT /wallets/order`: `ids` phải gồm đúng mọi ví, kể cả ví lưu trữ, mỗi mã một lần, nếu không (`ids`). `sort_order` mới = vị trí từ 0.
+- Ví mặc định được tạo sẵn: `Tiền mặt`, `cash`, 💵, `#22c55e`, `initial_balance` 0, `sort_order` 0, `include_in_total` true.
+
+### Danh mục
+- Kho dữ liệu mới: `sort_order` theo vị trí trong danh sách mặc định ở đầu tài liệu, đếm riêng từng type (chi 0–8, thu 0–3).
+- Nâng cấp từ bản 1 và restore backup bản 1: mọi `sort_order` = 0, nên vẫn hiện theo tên như trước.
+- Danh mục mới, kể cả do import tạo: lớn nhất trong type + 1 (chưa có thì 0).
+- Sắp xếp: type (`expense` trước), `sort_order`, tên theo `Intl.Collator('vi')`, id.
+- `PUT /categories/order`: (`type`) → (`ids`). `ids` phải gồm đúng mọi danh mục của type đó, kể cả đang ẩn.
+- `merge`: 404 nếu nguồn không có → (`into_id`) cho mọi lỗi của đích: không tồn tại, trùng nguồn, khác type. `moved` đếm giao dịch, gồm thùng rác và pending, **không** đếm quy tắc định kỳ. Hạn mức của đích giữ nguyên, hạn mức của nguồn mất.
+- DELETE: 404 → 409 nếu còn giao dịch chưa xoá, gồm pending → 409 nếu có quy tắc định kỳ dùng nó.
+
+### Giao dịch
+- Mục trong thùng rác coi như không tồn tại với PUT, DELETE, `confirm` (404) và `bulk` (`ids`).
+- PUT trên khoản pending được phép và giữ nguyên `pending`, `recurring_id`, `occurrence_date`.
+- PUT đổi sang `transfer` phải gửi `to_wallet_id`; đổi sang loại khác thì `to_wallet_id` về null.
+- Lọc `wallet_id` hoặc `category_id` không tồn tại: kết quả rỗng, tổng 0, không lỗi. Không phải số nguyên dương: lỗi ở tham số đó.
+- `confirm`: 404 → 409 nếu không pending → (`amount`), (`date`). Gửi `null` là lỗi, không gửi thì giữ giá trị cũ. `date` đổi được, `occurrence_date` không đổi.
+- `pending` sắp theo `date`, rồi id, đều tăng dần.
+- `bulk`:
+  - Mã lặp chỉ tính một lần; `affected` = số mã khác nhau.
+  - Bước 1, gom lỗi: (`ids`) không phải mảng 1..1000 số nguyên dương; (`action`); (`category_id`) khi `set_category` mà danh mục không tồn tại; (`wallet_id`) khi `set_wallet` mà ví không tồn tại.
+  - Bước 2: (`ids`) có mã không tồn tại hoặc đã xoá.
+  - Bước 3: (`category_id`) có giao dịch khác type với danh mục, gồm mọi `transfer`/`adjustment`; (`wallet_id`) có chuyển khoản mà ví đến chính là ví mới.
+  - `set_wallet` chỉ đổi ví đi. Khoản pending được phép; `delete` xoá hẳn khoản pending và xoá mềm khoản khác.
+
+### Thùng rác
+- Sắp theo `deleted_at` giảm dần, rồi id giảm dần. Không phân trang.
+- Dọn mục có `deleted_at` cũ hơn đúng 30 × 24 giờ.
+- `restore` và xoá hẳn một mục không nằm trong thùng rác: 404. `DELETE /trash` khi rỗng vẫn 204.
+- `restore` không có nhánh 409: xoá ví hoặc danh mục đã xoá hẳn mục thùng rác dùng nó, nên mục còn lại luôn khôi phục được.
+
+### Ngân sách và báo cáo
+- `DELETE /budgets/total` khi chưa đặt: 404, giống hạn mức từng danh mục.
+- `PUT /budgets/:category_id`: 404 → (`category_id`) nếu là danh mục thu → (`monthly_limit`).
+- `summary` gom lỗi (`month`), (`wallet_id`); `trend` gom (`months`), (`end`), (`wallet_id`).
+
+### Định kỳ
+- Bắt buộc gửi: `type`, `amount`, `freq`, `interval`, `start_date`, `mode`, cùng danh mục/ví đến theo bảng quy tắc. Mặc định khi POST: `active` true, `end_date` và `max_count` null, `note` `''`.
+- Lỗi: (`freq`); (`interval`) ngoài 1..365; (`start_date`) sai ngày, hoặc khác giá trị cũ khi `generated_count > 0`; (`end_date`) sai ngày hoặc trước `start_date`; (`max_count`) ngoài 1..1000; (`mode`); (`active`).
+- `max_count` tính theo `generated_count`: còn `max_count - generated_count` kỳ kể từ kỳ đầu tiên có ngày > `last_generated`. Nhờ vậy vẫn đúng khi đổi `freq`/`interval` giữa chừng. Các kỳ mới sau khi đổi vẫn tính từ `start_date`.
+- Không có kỳ nào sau 2100-12-31.
+- `next_date` không phụ thuộc `active`: quy tắc tạm dừng vẫn có `next_date`.
+- `run`: (`today`). Sinh theo id quy tắc tăng dần, trong mỗi quy tắc theo ngày tăng dần; thứ tự này quyết định id giao dịch. `today` lùi về trước thì không sinh gì.
+- **Mỗi lần `run` sinh tối đa 1000 kỳ mỗi quy tắc.** Phần còn lại chỉ được sinh ở lần gọi sau, nên client phải gọi lặp lại cùng `today` tới khi `created = 0`.
+- Kỳ đã sinh mà người dùng xoá thì không sinh lại.
+- `upcoming`: phải có cả (`from`) và (`to`); (`to`) nếu trước `from`, hoặc khoảng dài hơn 366 ngày tính cả hai đầu. Sắp theo ngày, rồi `recurring_id`, sau đó cắt còn 500. `max_count` tính cả các kỳ chưa sinh nằm trước `from`.
+- DELETE: xoá hẳn khoản pending của quy tắc. Giao dịch còn lại, kể cả trong thùng rác, có `recurring_id` null nhưng giữ `occurrence_date`.
+
+#### Bật lại quy tắc: `resume_from`
+- PUT chuyển `active` từ false sang true nhận thêm `resume_from: 'YYYY-MM-DD'`. Mọi kỳ chưa sinh có ngày **trước** `resume_from` bị bỏ qua; kỳ rơi đúng `resume_from` vẫn được sinh.
+- Không gửi `resume_from` thì `run` sau đó **sinh bù mọi kỳ trong lúc tạm dừng**. Giao diện nên gửi ngày hôm nay, trừ khi người dùng chọn sinh bù.
+- Cách tính (hàm `skipBefore`): `last_generated` = kỳ cuối cùng có ngày < `resume_from`, tính theo lịch **sau khi áp các thay đổi trong cùng yêu cầu PUT**, và không bao giờ lùi so với giá trị cũ. Không có kỳ nào như vậy thì giữ nguyên. Phép tính này không xét `end_date` và `max_count`.
+- `generated_count` không đổi, nên kỳ bỏ qua không tiêu hao `max_count`. Hệ quả: `last_generated` có thể khác null khi `generated_count = 0`.
+- Ví dụ: hằng tháng từ 31/1/2024, `max_count` 4, đã sinh kỳ 31/1, tạm dừng, bật lại với `resume_from: '2024-04-30'` → `last_generated` = 2024-03-31, `next_date` = 2024-04-30, và còn sinh đúng 3 kỳ: 30/4, 31/5, 30/6.
+- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi yêu cầu không phải đang bật lại: gửi trong POST, quy tắc vốn đang hoạt động, hoặc `active` sau yêu cầu vẫn là false. Nếu chính `active` sai kiểu thì chỉ báo (`active`).
+- `resume_from` không được lưu và không có trong phản hồi.
+
+### CSV
+- Ô số không thêm dấu `'` chống công thức, nên khoản điều chỉnh âm xuất là `-5`. Các ô chữ, gồm tên ví, vẫn theo quy tắc cũ.
+- Tiêu đề chỉ bắt buộc `date,type,category,amount`; `note`, `wallet`, `to_wallet` có thể thiếu.
+- Ô `wallet` trống = ví mặc định tại lúc bắt đầu import. Tên ví so khớp cả ví đã lưu trữ.
+- Dòng lỗi (tính vào `skipped`, có trong `errors`): sai bảng quy tắc loại giao dịch, tên ví hoặc danh mục quá 50 ký tự, và các lỗi đã có từ bản 1. Dòng lỗi không tạo ví hay danh mục nào.
+- Dòng hợp lệ tạo mục còn thiếu theo thứ tự: ví đi, ví đến, danh mục.
+- Số dư ban đầu của ví không có trong CSV; muốn chuyển đầy đủ thì dùng backup.
+
+### Sao lưu và phục hồi
+- Trong backup, ví không có `balance`, quy tắc không có `next_date`, giao dịch luôn có `deleted_at` (null nếu chưa xoá). Mỗi danh sách sắp theo id.
+- Kiểm tra: (`version`) → các danh sách bị thiếu, theo tên danh sách → từng bản ghi.
+- Khoá lỗi có dạng `transactions[3].amount`; phần tử không phải đối tượng thì là `transactions[3]`. Chỉ báo 20 lỗi đầu, theo thứ tự: `wallets`, `categories`, `recurring`, `transactions`, `budgets`, `budget_total`.
+- Bản 2 đòi **đủ mọi trường** của từng bản ghi; thiếu trường nào báo ở trường đó. Không đoán giá trị, vì đoán có thể làm sai số dư hoặc làm sống lại mục đã xoá.
+- Bản 2 còn kiểm tra:
+  - `uid`: UUID v4 viết thường, không trùng trong cùng danh sách.
+  - `updated_at`, `created_at`, `deleted_at`: thời điểm ISO có múi giờ.
+  - `sort_order`: số nguyên ≥ 0. Tên ví không trùng: (`wallets[i].name`).
+  - `last_generated`: null hoặc ngày. (`generated_count`) khi không phải số nguyên ≥ 0, hoặc > 0 mà `last_generated` null.
+  - `recurring_id`: null hoặc có trong danh sách `recurring`.
+  - (`wallets`) khi không có ví nào đang hoạt động, kể cả danh sách rỗng.
+  - (`budget_total`) khi thiếu, hoặc không phải null hay số tiền hợp lệ.
+- `deleted_at` được đổi về UTC (`toISOString()`) khi lưu.
+- Bản 1: ví mặc định có id 1; `uid` sinh mới; `updated_at` của giao dịch = `created_at` của nó; `budget_total` và mọi quy tắc định kỳ hiện có bị xoá. Loại giao dịch ngoài `income`/`expense` là lỗi (`transactions[i].type`).
+- Giới hạn 32 MB của `/api/restore` ứng với khoảng 100.000 giao dịch ở định dạng bản 2 (ghi chú ngắn). Lớn hơn thì server trả 413.
+
+### Nâng cấp dữ liệu từ bản 1
+- Giữ nguyên id và mọi trường cũ; `updated_at` của giao dịch = `created_at`; ví, `uid`, `sort_order` như mô tả ở trên.
+- Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v1.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v1.bak`). Bản chép đã có thì không ghi đè. Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.

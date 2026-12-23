@@ -3,8 +3,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ApiError, invalid, notFound } from './errors.js';
 import { serveStatic } from './static.js';
+import { walletRoutes } from './routes/wallets.js';
 import { categoryRoutes } from './routes/categories.js';
 import { transactionRoutes } from './routes/transactions.js';
+import { trashRoutes } from './routes/trash.js';
+import { recurringRoutes } from './routes/recurring.js';
 import { budgetRoutes } from './routes/budgets.js';
 import { reportRoutes } from './routes/reports.js';
 import { dataRoutes } from './routes/data.js';
@@ -22,7 +25,8 @@ const healthRoutes = [['GET', '/api/health', () => ({ json: { ok: true, app: 'so
 // Mỗi route: [method, đường dẫn có :id, handler({ db, id, query, body })].
 // Handler trả { status?, json?, headers? } hoặc { status?, text, headers }.
 const ROUTES = [
-  ...healthRoutes, ...categoryRoutes, ...transactionRoutes, ...budgetRoutes, ...reportRoutes, ...dataRoutes,
+  ...healthRoutes, ...walletRoutes, ...categoryRoutes, ...transactionRoutes, ...trashRoutes, ...recurringRoutes,
+  ...budgetRoutes, ...reportRoutes, ...dataRoutes,
 ].map(([method, path, handler]) => ({
   method,
   pattern: new RegExp(`^${path.replaceAll('.', '\\.').replace(':id', '(\\d{1,15})')}$`),
@@ -104,6 +108,8 @@ async function readJson(req, limit) {
   if (size > limit) {
     throw new ApiError(413, 'VALIDATION', `Nội dung gửi lên vượt quá ${limit / 1024 / 1024} MB.`);
   }
+  // Vài endpoint (xác nhận, khôi phục) không cần body; endpoint cần body sẽ tự báo lỗi qua requireObject.
+  if (size === 0) return undefined;
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
   } catch {

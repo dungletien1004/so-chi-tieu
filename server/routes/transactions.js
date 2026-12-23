@@ -1,39 +1,53 @@
-import { foldText } from '../db.js';
-import { notFound } from '../errors.js';
+import { foldText, inTransaction } from '../db.js';
+import { conflict, invalid, notFound } from '../errors.js';
+import { findAll, findById, inserter, LIVE, nowIso, updateById } from '../records.js';
 import {
-  checkTransaction, isType, queryDateRange, queryInt, requireObject, throwIfInvalid,
+  checkTransaction, ENTRY_TYPES, entryAmountError, isId, queryDateRange, queryInt, requireObject, throwIfInvalid,
 } from '../validate.js';
-import { getCategory } from './categories.js';
+import { isDate } from '../dates.js';
+import { linkRefs } from './wallets.js';
 
-const COLUMNS = 'id, date, type, amount, category_id, note, created_at';
+const MAX_BULK = 1000;
+const BULK_ACTIONS = ['delete', 'set_category', 'set_wallet'];
 
-const getTransaction = (db, id) => db.prepare(`SELECT ${COLUMNS} FROM transactions WHERE id = ?`).get(id);
+/** Mọi nơi ngoài thùng rác trả giao dịch không kèm deleted_at. */
+export const withoutDeleted = ({ deleted_at: _, ...transaction }) => transaction;
 
-function requireTransaction(db, id) {
-  if (!getTransaction(db, id)) throw notFound('Không tìm thấy giao dịch.');
+/** Giao dịch không nằm trong thùng rác (kể cả đang chờ xác nhận), hoặc undefined. */
+function findActive(db, id) {
+  const transaction = findById(db, 'transactions', id);
+  return transaction?.deleted_at === null ? transaction : undefined;
+}
+
+function requireActive(db, id) {
+  const transaction = findActive(db, id);
+  if (!transaction) throw notFound('Không tìm thấy giao dịch.');
+  return transaction;
 }
 
 function list({ db, query }) {
   const fields = {};
   const { from, to } = queryDateRange(query, fields);
   const type = query.get('type') || null;
-  if (type && !isType(type)) fields.type = 'Loại phải là "income" hoặc "expense".';
+  if (type && !ENTRY_TYPES.includes(type)) fields.type = `Loại phải là một trong: ${ENTRY_TYPES.join(', ')}.`;
   const categoryId = queryInt(query, 'category_id', { fallback: null, min: 1 }, fields);
+  const walletId = queryInt(query, 'wallet_id', { fallback: null, min: 1 }, fields);
   const limit = queryInt(query, 'limit', { fallback: 50, min: 1, max: 500, clamp: true }, fields);
   const offset = queryInt(query, 'offset', { fallback: 0, min: 0 }, fields);
   throwIfInvalid(fields);
 
-  const where = [];
+  const where = [LIVE];
   const params = [];
-  const add = (sql, value) => { where.push(sql); params.push(value); };
+  const add = (sql, ...values) => { where.push(sql); params.push(...values); };
   if (from) add('date >= ?', from);
   if (to) add('date <= ?', to);
   if (type) add('type = ?', type);
   if (categoryId) add('category_id = ?', categoryId);
+  if (walletId) add('(wallet_id = ? OR to_wallet_id = ?)', walletId, walletId);
   const q = foldText(query.get('q')).trim();
   if (q) add('instr(fold(note), ?) > 0', q);
   // `where` chỉ chứa các mảnh SQL cố định ở trên; mọi giá trị đều đi qua tham số.
-  const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const filter = `WHERE ${where.join(' AND ')}`;
 
   // TOTAL() trả số thực nên không ném lỗi tràn như SUM() khi tổng cực lớn.
   const totals = db.prepare(`
@@ -41,43 +55,99 @@ function list({ db, query }) {
            TOTAL(CASE WHEN type = 'income' THEN amount END) AS sum_income,
            TOTAL(CASE WHEN type = 'expense' THEN amount END) AS sum_expense
     FROM transactions ${filter}`).get(...params);
-  const items = db.prepare(`
-    SELECT ${COLUMNS} FROM transactions ${filter}
-    ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
-  return { json: { items, ...totals } };
+  const items = findAll(db, 'transactions', `${filter} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
+  return { json: { items: items.map(withoutDeleted), ...totals } };
 }
 
-function parseBody(db, body) {
-  const { value, fields } = checkTransaction(requireObject(body), (id) => getCategory(db, id));
+const listPending = ({ db }) => ({
+  json: findAll(db, 'transactions', 'WHERE deleted_at IS NULL AND pending = 1 ORDER BY date, id').map(withoutDeleted),
+});
+
+function parseBody(body, refs) {
+  const { value, fields } = checkTransaction(requireObject(body), refs);
   throwIfInvalid(fields);
   return value;
 }
 
+const respond = (db, id) => withoutDeleted(findById(db, 'transactions', id));
+
 function create({ db, body }) {
-  const t = parseBody(db, body);
-  const { lastInsertRowid } = db.prepare(`
-    INSERT INTO transactions (date, type, amount, category_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(t.date, t.type, t.amount, t.category_id, t.note, new Date().toISOString());
-  return { status: 201, json: getTransaction(db, lastInsertRowid) };
+  const now = nowIso();
+  const id = inserter(db, 'transactions')({
+    ...parseBody(body, linkRefs(db)), pending: false, created_at: now, updated_at: now,
+  });
+  return { status: 201, json: respond(db, id) };
 }
 
 function update({ db, id, body }) {
-  requireTransaction(db, id);
-  const t = parseBody(db, body);
-  db.prepare('UPDATE transactions SET date = ?, type = ?, amount = ?, category_id = ?, note = ? WHERE id = ?')
-    .run(t.date, t.type, t.amount, t.category_id, t.note, id);
-  return { json: getTransaction(db, id) };
+  const current = requireActive(db, id);
+  // Không gửi wallet_id thì giữ ví cũ: chuyển sang ví mặc định sẽ âm thầm làm sai số dư hai ví.
+  updateById(db, 'transactions', id, parseBody(body, linkRefs(db, current.wallet_id)));
+  return { json: respond(db, id) };
+}
+
+/** Khoản chờ xác nhận bị xoá hẳn (bỏ qua kỳ này); còn lại vào thùng rác. */
+function discard(db, transaction, now) {
+  if (transaction.pending) db.prepare('DELETE FROM transactions WHERE id = ?').run(transaction.id);
+  else updateById(db, 'transactions', transaction.id, { deleted_at: now });
 }
 
 function remove({ db, id }) {
-  requireTransaction(db, id);
-  db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
+  discard(db, requireActive(db, id), nowIso());
   return { status: 204 };
+}
+
+function bulk({ db, body }) {
+  const { ids, action, category_id: categoryId, wallet_id: walletId } = requireObject(body);
+  const refs = linkRefs(db);
+  const fields = {};
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_BULK || !ids.every(isId)) {
+    fields.ids = `Phải là danh sách từ 1 đến ${MAX_BULK} mã giao dịch.`;
+  }
+  if (!BULK_ACTIONS.includes(action)) fields.action = `Thao tác phải là một trong: ${BULK_ACTIONS.join(', ')}.`;
+  const category = action === 'set_category' && isId(categoryId) ? refs.findCategory(categoryId) : undefined;
+  if (action === 'set_category' && !category) fields.category_id = 'Danh mục không tồn tại.';
+  if (action === 'set_wallet' && !(isId(walletId) && refs.hasWallet(walletId))) fields.wallet_id = 'Ví không tồn tại.';
+  throwIfInvalid(fields);
+
+  const affected = inTransaction(db, () => {
+    const transactions = [...new Set(ids)].map((id) => findActive(db, id));
+    if (transactions.includes(undefined)) throw invalid({ ids: 'Có giao dịch không tồn tại hoặc đã bị xoá.' });
+    if (action === 'set_category' && transactions.some((t) => t.type !== category.type)) {
+      throw invalid({ category_id: 'Có giao dịch không cùng loại thu/chi với danh mục.' });
+    }
+    if (action === 'set_wallet' && transactions.some((t) => t.to_wallet_id === walletId)) {
+      throw invalid({ wallet_id: 'Có khoản chuyển tiền sẽ có ví đi trùng ví đến.' });
+    }
+    const now = nowIso();
+    for (const t of transactions) {
+      if (action === 'delete') discard(db, t, now);
+      else updateById(db, 'transactions', t.id, action === 'set_category' ? { category_id: categoryId } : { wallet_id: walletId });
+    }
+    return transactions.length;
+  });
+  return { json: { affected } };
+}
+
+function confirm({ db, id, body }) {
+  const current = requireActive(db, id);
+  if (!current.pending) throw conflict('Giao dịch này không ở trạng thái chờ xác nhận.');
+  const { amount = current.amount, date = current.date } = requireObject(body ?? {});
+  const fields = {};
+  const error = entryAmountError(current.type, amount);
+  if (error) fields.amount = error;
+  if (!isDate(date)) fields.date = 'Ngày không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
+  throwIfInvalid(fields);
+  updateById(db, 'transactions', id, { amount, date, pending: false });
+  return { json: respond(db, id) };
 }
 
 export const transactionRoutes = [
   ['GET', '/api/transactions', list],
   ['POST', '/api/transactions', create],
+  ['GET', '/api/transactions/pending', listPending],
+  ['POST', '/api/transactions/bulk', bulk],
+  ['POST', '/api/transactions/:id/confirm', confirm],
   ['PUT', '/api/transactions/:id', update],
   ['DELETE', '/api/transactions/:id', remove],
 ];

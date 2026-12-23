@@ -7,6 +7,11 @@ export const MAX_NAME = 50;
 export const MAX_NOTE = 500;
 
 const TYPES = new Set(['income', 'expense']);
+const RECURRING_TYPES = ['income', 'expense', 'transfer'];
+export const ENTRY_TYPES = [...RECURRING_TYPES, 'adjustment'];
+const WALLET_TYPES = new Set(['cash', 'bank', 'ewallet', 'card', 'other']);
+const FREQS = ['daily', 'weekly', 'monthly', 'yearly'];
+const MODES = ['auto', 'confirm'];
 const graphemes = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
 export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -39,19 +44,14 @@ function isEmoji(s) {
     && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(s);
 }
 
-/** @returns {{ value: object, fields: object }} */
-export function checkCategory(input, { withType = true } = {}) {
+/** Tên, màu, biểu tượng: phần chung của danh mục và ví. */
+function checkLabel(input, noun) {
   const fields = {};
   const value = {};
   const name = typeof input.name === 'string' ? input.name.trim().normalize('NFC') : '';
-  if (!name) fields.name = 'Tên danh mục không được để trống.';
-  else if (name.length > MAX_NAME) fields.name = `Tên danh mục tối đa ${MAX_NAME} ký tự.`;
+  if (!name) fields.name = `Tên ${noun} không được để trống.`;
+  else if (name.length > MAX_NAME) fields.name = `Tên ${noun} tối đa ${MAX_NAME} ký tự.`;
   value.name = name;
-
-  if (withType) {
-    if (!isType(input.type)) fields.type = 'Loại phải là "income" hoặc "expense".';
-    value.type = input.type;
-  }
 
   if (typeof input.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(input.color)) {
     fields.color = 'Màu phải có dạng #rrggbb.';
@@ -63,12 +63,54 @@ export function checkCategory(input, { withType = true } = {}) {
   return { value, fields };
 }
 
-/** Kiểm tra mọi trường trừ danh mục (import CSV tra danh mục theo tên). */
-export function checkTransactionBase(input) {
+/** Không truyền thì giữ `fallback`; chấp nhận cả 0/1. */
+export function flag(input, name, fallback, fields) {
+  const v = input[name];
+  if (v === undefined) return fallback;
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  fields[name] = 'Phải là true hoặc false.';
+  return fallback;
+}
+
+/** @param current danh mục đang sửa, hoặc undefined khi tạo mới. */
+export function checkCategory(input, { withType = true, current } = {}) {
+  const { value, fields } = checkLabel(input, 'danh mục');
+  if (withType) {
+    if (!isType(input.type)) fields.type = 'Loại phải là "income" hoặc "expense".';
+    value.type = input.type;
+  }
+  value.hidden = flag(input, 'hidden', current?.hidden ?? false, fields);
+  return { value, fields };
+}
+
+/** @param current ví đang sửa: trường tuỳ chọn không gửi lên thì giữ nguyên, để không lỡ tay làm đổi số dư. */
+export function checkWallet(input, current) {
+  const { value, fields } = checkLabel(input, 'ví');
+  if (!WALLET_TYPES.has(input.type)) fields.type = `Loại ví phải là một trong: ${[...WALLET_TYPES].join(', ')}.`;
+  value.type = input.type;
+  value.initial_balance = input.initial_balance === undefined ? current?.initial_balance ?? 0 : input.initial_balance;
+  if (!Number.isSafeInteger(value.initial_balance) || Math.abs(value.initial_balance) > MAX_AMOUNT) {
+    fields.initial_balance = `Số dư ban đầu phải là số nguyên, tối đa ${MAX_AMOUNT.toLocaleString('vi-VN')}.`;
+  }
+  value.include_in_total = flag(input, 'include_in_total', current?.include_in_total ?? true, fields);
+  value.archived = flag(input, 'archived', current?.archived ?? false, fields);
+  return { value, fields };
+}
+
+/** Số tiền theo loại giao dịch: chỉ khoản điều chỉnh được âm. */
+export function entryAmountError(type, amount) {
+  if (type !== 'adjustment') return amountError(amount);
+  if (!Number.isSafeInteger(amount) || amount === 0) return 'Số tiền điều chỉnh phải là số nguyên khác 0.';
+  return amountError(Math.abs(amount));
+}
+
+/** Loại, số tiền, ghi chú. */
+function checkMoney(input, types) {
   const fields = {};
-  if (!isDate(input.date)) fields.date = 'Ngày không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
-  if (!isType(input.type)) fields.type = 'Loại phải là "income" hoặc "expense".';
-  const amount = amountError(input.amount);
+  if (!types.includes(input.type)) fields.type = `Loại phải là một trong: ${types.join(', ')}.`;
+  // Loại không dùng được ở đây thì các trường khác được kiểm tra như một khoản thu/chi chưa rõ loại.
+  const amount = entryAmountError(fields.type ? null : input.type, input.amount);
   if (amount) fields.amount = amount;
 
   const rawNote = input.note ?? '';
@@ -78,19 +120,91 @@ export function checkTransactionBase(input) {
     note = rawNote.trim();
     if (note.length > MAX_NOTE) fields.note = `Ghi chú tối đa ${MAX_NOTE} ký tự.`;
   }
-  return { value: { date: input.date, type: input.type, amount: input.amount, note }, fields };
+  return { value: { type: input.type, amount: input.amount, note }, fields };
 }
 
-/** @param findCategory (id) => category | undefined */
-export function checkTransaction(input, findCategory) {
-  const { value, fields } = checkTransactionBase(input);
-  const category = isId(input.category_id) ? findCategory(input.category_id) : undefined;
-  if (!category) fields.category_id = 'Danh mục không tồn tại.';
-  else if (!fields.type && category.type !== input.type) {
-    fields.category_id = 'Danh mục không khớp với loại thu/chi.';
-  }
-  value.category_id = input.category_id;
+/** Kiểm tra mọi trường trừ danh mục và ví (import CSV tra hai thứ đó theo tên). */
+export function checkTransactionBase(input, types = ENTRY_TYPES) {
+  const { value, fields } = checkMoney(input, types);
+  if (!isDate(input.date)) fields.date = 'Ngày không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
+  value.date = input.date;
   return { value, fields };
+}
+
+/**
+ * Bảng quy tắc danh mục/ví theo loại giao dịch; ghi kết quả vào `value` và `fields`.
+ * @param refs { findCategory(id), hasWallet(id), walletId: ví dùng khi không truyền wallet_id }
+ */
+function checkLinks(input, { findCategory, hasWallet, walletId }, value, fields) {
+  const type = fields.type ? null : input.type;
+  const empty = (v) => v === undefined || v === null;
+  const walletExists = (id) => isId(id) && hasWallet(id);
+
+  value.wallet_id = input.wallet_id ?? walletId ?? null;
+  if (!walletExists(value.wallet_id)) fields.wallet_id = 'Ví không tồn tại.';
+
+  if (type === 'transfer' || type === 'adjustment') {
+    value.category_id = null;
+    if (!empty(input.category_id)) fields.category_id = 'Chuyển khoản và điều chỉnh số dư không có danh mục.';
+  } else {
+    value.category_id = input.category_id;
+    const category = isId(input.category_id) ? findCategory(input.category_id) : undefined;
+    if (!category) fields.category_id = 'Danh mục không tồn tại.';
+    else if (type && category.type !== type) fields.category_id = 'Danh mục không khớp với loại thu/chi.';
+  }
+
+  value.to_wallet_id = null;
+  if (type === 'transfer') {
+    value.to_wallet_id = input.to_wallet_id;
+    if (!walletExists(input.to_wallet_id)) fields.to_wallet_id = 'Ví đến không tồn tại.';
+    else if (input.to_wallet_id === value.wallet_id) fields.to_wallet_id = 'Ví đến phải khác ví đi.';
+  } else if (type && !empty(input.to_wallet_id)) {
+    fields.to_wallet_id = 'Chỉ chuyển khoản mới có ví đến.';
+  }
+}
+
+export function checkTransaction(input, refs, types = ENTRY_TYPES) {
+  const { value, fields } = checkTransactionBase(input, types);
+  checkLinks(input, refs, value, fields);
+  return { value, fields };
+}
+
+const intBetween = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
+
+/** @param current quy tắc đang sửa: end_date, max_count, active không gửi lên thì giữ nguyên. */
+export function checkRecurring(input, refs, current) {
+  const { value, fields } = checkMoney(input, RECURRING_TYPES);
+  checkLinks(input, refs, value, fields);
+  const optional = (name) => (input[name] === undefined ? current?.[name] ?? null : input[name]);
+
+  if (!FREQS.includes(input.freq)) fields.freq = `Chu kỳ phải là một trong: ${FREQS.join(', ')}.`;
+  if (!intBetween(input.interval, 1, 365)) fields.interval = 'Khoảng cách phải là số nguyên từ 1 đến 365.';
+  if (!isDate(input.start_date)) fields.start_date = 'Ngày bắt đầu không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
+  else if (current?.generated_count > 0 && input.start_date !== current.start_date) {
+    fields.start_date = 'Không đổi được ngày bắt đầu khi đã có kỳ được tạo.';
+  }
+  const endDate = optional('end_date');
+  if (endDate !== null) {
+    if (!isDate(endDate)) fields.end_date = 'Ngày kết thúc không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
+    else if (!fields.start_date && endDate < input.start_date) fields.end_date = 'Ngày kết thúc phải từ ngày bắt đầu trở đi.';
+  }
+  const maxCount = optional('max_count');
+  if (maxCount !== null && !intBetween(maxCount, 1, 1000)) fields.max_count = 'Số kỳ phải là số nguyên từ 1 đến 1000.';
+  if (!MODES.includes(input.mode)) fields.mode = 'Cách tạo phải là "auto" hoặc "confirm".';
+
+  Object.assign(value, {
+    freq: input.freq, interval: input.interval, start_date: input.start_date,
+    end_date: endDate, max_count: maxCount, mode: input.mode,
+    active: flag(input, 'active', current?.active ?? true, fields),
+  });
+  return { value, fields };
+}
+
+/** `ids` phải là đúng tập mã trong `existing`, mỗi mã một lần. */
+export function orderError(ids, existing) {
+  const complete = Array.isArray(ids) && ids.length === existing.length
+    && new Set(ids).size === ids.length && existing.every((id) => ids.includes(id));
+  return complete ? null : 'Phải gồm đủ mọi mục, mỗi mục đúng một lần.';
 }
 
 // ---- Query string: tham số rỗng coi như không truyền ----
@@ -108,10 +222,10 @@ export function queryInt(query, name, { fallback, min, max = Number.MAX_SAFE_INT
   return fallback;
 }
 
-export function queryMonth(query, name) {
+export function queryMonth(query, name, fields) {
   const raw = query.get(name);
   if (!raw) return currentMonth();
-  if (!isMonth(raw)) throw invalid({ [name]: 'Tháng không hợp lệ (cần dạng YYYY-MM).' });
+  if (!isMonth(raw)) fields[name] = 'Tháng không hợp lệ (cần dạng YYYY-MM).';
   return raw;
 }
 

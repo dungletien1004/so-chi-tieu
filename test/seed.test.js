@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { it } from 'node:test';
 import { isDate, today } from '../server/dates.js';
 import { DEFAULT_CATEGORIES, openDb } from '../server/db.js';
+import { findAll, findById } from '../server/records.js';
+import { nextDate } from '../server/schedule.js';
 import { seedDb } from '../server/seed.js';
 import { checkTransaction } from '../server/validate.js';
 
@@ -18,8 +20,14 @@ it('dữ liệu mẫu hợp lệ, kết thúc đúng hôm nay, trải 7 tháng d
     assert.equal(rows.length, result.transactions);
     assert.ok(rows.length > 300);
     assert.equal(result.budgets, 5);
-    const find = db.prepare('SELECT * FROM categories WHERE id = ?');
-    for (const row of rows) assert.deepEqual(checkTransaction(row, (id) => find.get(id)).fields, {});
+    const refs = { findCategory: (id) => findById(db, 'categories', id), hasWallet: (id) => Boolean(findById(db, 'wallets', id)) };
+    for (const row of rows) assert.deepEqual(checkTransaction(row, refs).fields, {});
+    assert.equal(rows.filter((r) => r.type === 'transfer').length, 14);
+    assert.deepEqual([result.wallets, findAll(db, 'wallets').length], [3, 3]);
+    const rules = findAll(db, 'recurring');
+    assert.equal(rules.length, 4);
+    // Kỳ đầu sau hôm nay: chạy định kỳ ngay sau khi seed không được sinh trùng với giao dịch mẫu.
+    for (const rule of rules) assert.ok(isDate(nextDate(rule)) && nextDate(rule) > day);
     assert.ok(rows.every((r) => isDate(r.date) && r.date <= day));
     assert.ok(rows.some((r) => r.date === day));
     assert.equal(new Set(rows.map((r) => r.date.slice(0, 7))).size, 7);
@@ -35,6 +43,7 @@ it('từ chối khi đã có giao dịch; force thì thêm mà không xoá', () 
   assert.equal(total(), transactions);
   seedDb(db, { force: true });
   assert.equal(total(), transactions * 2);
+  assert.deepEqual(['wallets', 'recurring'].map((table) => findAll(db, table).length), [3, 4]);
   db.close();
 });
 
