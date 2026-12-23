@@ -1,24 +1,32 @@
-import { api, connect } from './api.js';
+import { api, connect, inSample } from './api.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
+import { markNav, menuItem } from './menu.js';
 import { parseHash } from './nav.js';
 import { paintShell, wireShell } from './prefs.js';
 import { createQuickBar } from './quick.js';
+import { closeSample } from './samplebook.js';
 import { settings } from './settings.js';
+import { forget } from './store.js';
 import { openTxForm } from './txform.js';
 import { button, closeAllDialogs, confirmDialog, errorState, toast } from './ui.js';
 import { budgets } from './views/budgets.js';
 import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
 import { data } from './views/data.js';
+import { more } from './views/more.js';
+import { settingsView } from './views/settings.js';
 import { transactions } from './views/transactions.js';
 
-const ROUTES = {
-  'tong-quan': [dashboard, 'Tổng quan'],
-  'giao-dich': [transactions, 'Giao dịch'],
-  'ngan-sach': [budgets, 'Ngân sách'],
-  'danh-muc': [categories, 'Danh mục'],
-  'du-lieu': [data, 'Dữ liệu'],
+// Tên, biểu tượng và vị trí trong thanh điều hướng nằm ở menu.js.
+const VIEWS = {
+  'tong-quan': dashboard,
+  'giao-dich': transactions,
+  'ngan-sach': budgets,
+  them: more,
+  'danh-muc': categories,
+  'du-lieu': data,
+  'cai-dat': settingsView,
 };
 const QUICK = ['tong-quan', 'giao-dich'];
 const main = document.getElementById('main');
@@ -29,10 +37,10 @@ let barKey = '';
 let current = null;
 let ctl = null;
 
-/** Thanh nhập nhanh sống qua các lần dựng lại màn hình; chỉ tạo mới khi đổi ngôn ngữ hoặc tiền tệ. */
-function placeBar(route) {
-  slot.hidden = !QUICK.includes(route);
-  const key = `${settings.lang}/${settings.currency}`;
+/** Thanh nhập nhanh sống qua các lần dựng lại màn hình; chỉ tạo mới khi đổi ngôn ngữ, tiền tệ hoặc đổi sổ. */
+function placeBar(screen) {
+  slot.hidden = !QUICK.includes(screen);
+  const key = `${settings.lang}/${settings.currency}/${inSample()}`;
   if (bar && key === barKey) return;
   barKey = key;
   bar = createQuickBar();
@@ -44,25 +52,21 @@ const rowIndex = (el) => [...view.querySelectorAll('.tx')].indexOf(el?.closest('
 
 async function show() {
   let { route, params } = parseHash();
-  if (!ROUTES[route]) route = 'tong-quan';
-  const [render, title] = ROUTES[route];
-  const moved = route !== current;
+  if (!VIEWS[route]) route = 'tong-quan';
   ctl?.abort();
   const { signal } = (ctl = new AbortController());
 
-  for (const a of document.querySelectorAll('#nav a')) {
-    if (a.getAttribute('href') === `#/${route}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
-  document.title = `${t(title)} | ${t('Sổ Chi Tiêu')}`;
+  markNav(route);
+  document.title = `${menuItem(route).label()} | ${t('Sổ Chi Tiêu')}`;
   view.setAttribute('aria-busy', 'true');
-  // Chỉ hiện "đang tải" khi thật sự chậm, để không nháy ở mỗi lần chuyển màn hình.
-  const slow = moved && setTimeout(() => view.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang mở…'))), 180);
+  // Chỉ hiện "đang tải" khi thật sự chậm, để không nháy ở mỗi lần chuyển màn hình. Trang giấy trống giữ sẵn chỗ cho nội dung.
+  const slow = current !== route && current !== 'welcome' && setTimeout(() => view.replaceChildren(h('div', { class: 'paper blank', role: 'status' }, h('span', { class: 'sr' }, t('Đang mở…')))), 180);
   const openNew = params.moi !== undefined;
   if (openNew) history.replaceState(null, '', `#/${route}`);
 
   let node;
   try {
-    node = await render(params, signal);
+    node = await VIEWS[route](params, signal);
   } catch (e) {
     if (signal.aborted) return;
     if (e.name !== 'ApiError') console.error(e);
@@ -71,15 +75,19 @@ async function show() {
     clearTimeout(slow);
   }
   if (signal.aborted) return;
+  // Màn hình chào thay cho Tổng quan khi sổ còn trống, và không có thanh điều hướng.
+  const screen = node.dataset.screen || route;
+  const moved = screen !== current;
   const active = document.activeElement;
   const inView = view.contains(active);
   const row = rowIndex(active);
   const scroll = window.scrollY;
   const first = current === null;
+  document.body.dataset.screen = screen;
   view.replaceChildren(node);
   view.removeAttribute('aria-busy');
-  current = route;
-  placeBar(route);
+  current = screen;
+  placeBar(screen);
   bar.refresh();
   if (moved) {
     window.scrollTo(0, 0);
@@ -93,12 +101,27 @@ async function show() {
         ?.focus({ preventScroll: true });
     }
   }
+  node.onshow?.();
   if (openNew) openTxForm(null, { type: { chi: 'expense', thu: 'income' }[params.moi] });
+}
+
+/** Vừa mở sổ mẫu hoặc quay về sổ của mình: bắt đầu lại từ Tổng quan với dữ liệu của sổ đó. */
+function bookChanged() {
+  closeAllDialogs();
+  forget();
+  document.getElementById('sample-strip').hidden = !inSample();
+  document.documentElement.classList.toggle('sampling', inSample());
+  document.getElementById('toasts').replaceChildren();
+  current = 'book'; // khác null để tiêu điểm chuyển về tiêu đề, khác mọi màn hình để cuộn về đầu
+  history.replaceState(null, '', '#/tong-quan');
+  show();
 }
 
 function wire() {
   addEventListener('hashchange', () => { closeAllDialogs(); show(); });
-  addEventListener('data-changed', () => { bar?.outdated(); if (api) show(); });
+  addEventListener('data-changed', () => { if (api) show(); });
+  addEventListener('book-changed', bookChanged);
+  document.getElementById('sample-close').addEventListener('click', closeSample);
   document.getElementById('add-tx').addEventListener('click', () => openTxForm());
   document.getElementById('skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
   addEventListener('keydown', (e) => {
@@ -130,6 +153,7 @@ async function start(options) {
     view.replaceChildren(errorState(e, () => start(options)));
   }
   view.removeAttribute('aria-busy');
+  document.body.dataset.screen = 'error';
 }
 
 /** Chỉ dùng ở chế độ trình duyệt; máy chủ cục bộ luôn sẵn file mới nên không cần cache. */
@@ -158,7 +182,6 @@ async function serviceWorker() {
   } catch (e) {
     console.warn('Không đăng ký được service worker:', e);
   }
-
 }
 
 paintShell();

@@ -61,7 +61,7 @@ function longest(note, entries) {
 const isEntry = (x) => x.type === 'income' || x.type === 'expense';
 
 /**
- * Trả về { category, sure }: `category` null khi chưa có danh mục nào thuộc loại đó; `sure` false khi chỉ là "Khác".
+ * Trả về { category, sure, past? }: `past` true khi lấy theo đúng ghi chú đã từng dùng; `category` null khi chưa có danh mục nào thuộc loại đó; `sure` false khi chỉ là "Khác".
  * @param past giao dịch cũ, mới nhất trước.  @param type 'income' | 'expense' | '' (để tự đoán)
  */
 export function guessCategory(note, { categories, past = [], type = '', lang = 'vi' }) {
@@ -70,7 +70,7 @@ export function guessCategory(note, { categories, past = [], type = '', lang = '
   const same = fold(note).trim();
   if (same) {
     const hit = past.find((x) => isEntry(x) && byId.has(x.category_id) && fold(x.note).trim() === same);
-    if (hit) return { category: byId.get(hit.category_id), sure: true };
+    if (hit) return { category: byId.get(hit.category_id), sure: true, past: true };
 
     const ws = words(note.normalize('NFC')).map((raw) => ({ raw, key: toneKey(raw) }));
     const named = longest(ws, usable.map((c) => ({ c, words: words(c.name).map((w) => ({ key: toneKey(w), plain: fold(w) })) })).filter((e) => e.words.length));
@@ -83,6 +83,15 @@ export function guessCategory(note, { categories, past = [], type = '', lang = '
     }
   }
   return { category: fallbackCategory(categories, type || 'expense'), sure: false };
+}
+
+/** Thứ tự người dùng tự sắp (`sort_order`) thì giữ; chưa sắp gì thì theo thứ tự danh mục mặc định, để "Khác" không chen giữa vì chữ cái. */
+export function usualOrder(categories) {
+  if (new Set(categories.map((c) => c.sort_order ?? 0)).size > 1) return categories;
+  const ids = Object.values(defaultCategoryIds(categories));
+  const last = ids.length;
+  const at = (c) => { const i = ids.indexOf(c.id); return c.id === fallbackCategory(categories, c.type)?.id ? last + 1 : i < 0 ? last : i; };
+  return [...categories].sort((a, b) => at(a) - at(b));
 }
 
 /** Danh mục "Khác" của một loại; người dùng đã xoá nó thì lấy danh mục cuối cùng của loại đó. */

@@ -25,6 +25,31 @@ export function compact(n) {
   return i < 0 ? num(n) : intl({ maximumFractionDigits: 2 }).format(n / [1e9, 1e6, 1e3][i]) + units[i];
 }
 
+/** Số gọn cho ô lịch, tối đa 5 ký tự: 470000 -> "470k", 4850000 -> "4,9tr", 12500000 -> "13tr". */
+export function tiny(n) {
+  const units = settings.lang === 'en' ? ['B', 'M', 'K', ''] : ['tỷ', 'tr', 'k', ''];
+  const sizes = [1e9, 1e6, 1e3, 1];
+  let i = sizes.findIndex((size) => n >= size);
+  if (i < 0) i = 3;
+  if (i && Math.round(n / sizes[i]) >= 1000) i--; // 999.900 là "1tr", không phải "1000k"
+  const text = (digits) => intl({ maximumFractionDigits: digits }).format(n / sizes[i]) + units[i];
+  const full = text(i < 2 || n < 1e4 ? 1 : 0);
+  return full.length > 5 ? text(0) : full;
+}
+
+/** Số tiền trong câu văn, đã làm tròn: "150 nghìn", "1,2 triệu", "150K"; tiền tệ khác VND lấy 2 chữ số có nghĩa. */
+export function about(n) {
+  if (settings.currency !== 'VND') {
+    const step = 10 ** Math.max(0, Math.floor(Math.log10(n || 1)) - 1);
+    return money(Math.round(n / step) * step);
+  }
+  if (n < 1000) return money(n);
+  const round = n < 1e5 ? Math.round(n / 1e3) * 1e3 : n < 995e3 ? Math.round(n / 1e4) * 1e4 : Math.round(n / 1e5) * 1e5;
+  const i = [1e9, 1e6, 1e3].findIndex((size) => round >= size);
+  const units = settings.lang === 'en' ? ['B', 'M', 'K'] : ['\u00a0tỷ', '\u00a0triệu', '\u00a0nghìn'];
+  return intl({ maximumFractionDigits: i ? 1 : 2 }).format(round / [1e9, 1e6, 1e3][i]) + units[i];
+}
+
 /** Đọc số tiền thành lời ngắn để dễ thấy thừa hay thiếu số 0: 1550000 -> "1 triệu 550 nghìn đồng". */
 export function spell(n) {
   const names = settings.lang === 'en' ? ['billion', 'million', 'thousand', ''] : ['tỷ', 'triệu', 'nghìn', ''];
@@ -124,15 +149,32 @@ export const dateText = (d) =>
     ? `${MON[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}, ${d.slice(0, 4)}`
     : `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 
+/** Như dateText nhưng chỉ ghi năm khi khác năm nay: "23/12", "Dec 23". */
+export function shortDate(d) {
+  if (d.slice(0, 4) !== today().slice(0, 4)) return dateText(d);
+  return settings.lang === 'en' ? `${MON[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}` : `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+}
+/** Tháng ở đầu trang: "Tháng 12", khác năm nay thì "Tháng 11/2025". */
+export function monthTitle(m) {
+  const name = monthOption(Number(m.slice(5)));
+  if (m.slice(0, 4) === today().slice(0, 4)) return name;
+  return `${name}${settings.lang === 'en' ? ' ' : '/'}${m.slice(0, 4)}`;
+}
+
 const DOW = {
-  vi: ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'],
+  vi: ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'],
   en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
 };
+/** Tên cột trong lịch, tuần bắt đầu từ thứ Hai. */
+export const weekHeads = () => (settings.lang === 'en' ? ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] : ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']);
+/** 0 = Chủ nhật … 6 = thứ Bảy. */
+export const weekday = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
+/** "Thứ Tư 23/12". */
+export const weekdayDate = (d) => `${DOW[settings.lang][weekday(d)]}${settings.lang === 'en' ? ', ' : ' '}${shortDate(d)}`;
 /** "Hôm nay", "Hôm qua" hoặc tên thứ. */
 export function dayName(d) {
   if (d === today()) return t('Hôm nay');
   if (d === dayOffset(-1)) return t('Hôm qua');
-  const [y, m, day] = d.split('-').map(Number);
-  return DOW[settings.lang][new Date(y, m - 1, day).getDay()];
+  return DOW[settings.lang][weekday(d)];
 }
-export const dayLabel = (d) => `${dayName(d)}, ${dateText(d)}`;
+export const dayLabel = (d) => `${dayName(d)}, ${shortDate(d)}`;

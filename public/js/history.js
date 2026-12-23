@@ -5,9 +5,9 @@ import { fold } from './text.js';
 const DAY = 864e5;
 const isEntry = (x) => x.type === 'income' || x.type === 'expense';
 
-/** Xếp danh mục theo số lần dùng trong 30 ngày gần nhất; bằng nhau thì giữ thứ tự cũ. */
+/** Xếp danh mục theo số lần dùng trong 60 ngày gần nhất; bằng nhau thì giữ thứ tự cũ. */
 export function byFrequency(categories, past, today) {
-  const from = shiftDate(today, -30);
+  const from = shiftDate(today, -60);
   const count = new Map();
   for (const x of past) if (x.date >= from && x.date <= today) count.set(x.category_id, (count.get(x.category_id) || 0) + 1);
   return [...categories].sort((a, b) => (count.get(b.id) || 0) - (count.get(a.id) || 0));

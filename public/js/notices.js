@@ -24,7 +24,7 @@ export function iosSteps(hasData) {
     h('li', {}, t('Bấm nút Chia sẻ (ô vuông có mũi tên lên). Nếu không thấy, bấm nút ba chấm trước.')),
     h('li', {}, t('Chọn “Thêm vào Màn hình chính” (có máy ghi “Thêm vào MH chính”).')),
     h('li', {}, t('Từ đó luôn mở sổ bằng biểu tượng trên Màn hình chính.')),
-    hasData && h('li', {}, t('Nếu sổ mới trống, vào Dữ liệu rồi chọn file vừa sao lưu để khôi phục.')));
+    hasData && h('li', {}, t('Nếu sổ mới trống, vào Sao lưu và dữ liệu rồi chọn file vừa sao lưu để khôi phục.')));
 }
 export const iosWarning = () => t('Safari có thể xoá dữ liệu của trang này nếu bạn không mở sổ trong 7 ngày dùng Safari. Hãy thêm sổ vào Màn hình chính.');
 

@@ -6,6 +6,8 @@
   function apply() {
     var dark = mode === 'dark' || (mode !== 'light' && mq.matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    var bar = document.querySelector('meta[name=theme-color]');
+    if (bar) bar.content = dark ? '#10201b' : '#e9edf6';
   }
   apply();
   mq.addEventListener('change', apply);

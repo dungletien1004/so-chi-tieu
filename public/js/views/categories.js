@@ -1,11 +1,13 @@
 import { api } from '../api.js';
 import { isEmoji, MAX_NAME } from '../core.js';
-import { h } from '../dom.js';
+import { h, icon } from '../dom.js';
+import { num } from '../format.js';
+import { usualOrder } from '../guess.js';
 import { t } from '../i18n.js';
 import { href } from '../nav.js';
-import { categoriesOf, changed, loadCategories } from '../store.js';
+import { categoriesOf, changed, loadCategories, recent } from '../store.js';
 import { typeSwitch } from '../txform.js';
-import { busy, button, confirmDialog, emoji, emptyState, errorBox, field, group, iconButton, openDialog, showErrors, toast, uid } from '../ui.js';
+import { busy, button, confirmDialog, emoji, emptyState, errorBox, field, group, openDialog, showErrors, toast, uid } from '../ui.js';
 
 const COLORS = [['#ef4444', 'Đỏ'], ['#f97316', 'Cam'], ['#eab308', 'Vàng'], ['#84cc16', 'Xanh nõn chuối'], ['#22c55e', 'Xanh lá'], ['#14b8a6', 'Xanh ngọc'],
   ['#0ea5e9', 'Xanh da trời'], ['#3b82f6', 'Xanh dương'], ['#8b5cf6', 'Tím'], ['#ec4899', 'Hồng'], ['#a16207', 'Nâu'], ['#64748b', 'Xám']];
@@ -42,7 +44,7 @@ async function edit(cat, startType) {
   };
   fields.icon.el.append(picks);
   const err = errorBox();
-  const save = h('button', { type: 'submit', class: 'btn primary' }, t('Lưu danh mục'));
+  const save = h('button', { type: 'submit', class: 'btn primary save' }, t('Lưu danh mục'));
   const ctl = openDialog({
     title: cat ? t('Sửa danh mục') : t('Thêm danh mục'),
     body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
@@ -63,7 +65,8 @@ async function edit(cat, startType) {
         if (ctl.open) showErrors(fields, err, x.code === 'CONFLICT' ? { name: x.message } : x.fields, x.message); else toast(x.message, 'bad');
       }
     } }, Object.values(fields).map((f) => f.el), err,
-    h('div', { class: 'actions sticky' }, button(t('Huỷ'), () => ctl.close()), save)),
+    cat && h('div', { class: 'actions start' }, button([icon('trash'), t('Xoá danh mục')], async () => { if (await remove(cat)) ctl.close(); }, 'quiet danger-text')),
+    h('div', { class: 'actions sticky' }, save)),
   });
   name.focus();
   if (await ctl.closed) { toast(t('Đã lưu danh mục {name}.', { name: name.value.trim() })); changed(); }
@@ -77,22 +80,36 @@ async function remove(c) {
     action: () => api.deleteCategory(c.id),
     onError: (e) => e.code === 'CONFLICT' && [
       t('Chưa xoá được vì “{name}” vẫn còn giao dịch. Hãy chuyển các giao dịch đó sang danh mục khác hoặc xoá chúng trước.', { name: c.name }), ' ',
-      h('a', { href: href('giao-dich', { category_id: c.id }) }, t('Xem các giao dịch này'))],
+      h('a', { href: href('giao-dich', { all: 1, category_id: c.id }) }, t('Xem các giao dịch này'))],
   });
   if (done) { toast(t('Đã xoá danh mục.')); changed(); }
+  return done;
 }
 
+/** Số khoản của từng danh mục. Sổ lớn hơn phần đã tải thì hỏi từng danh mục, sau khi danh sách đã hiện. */
+async function counts(list) {
+  const past = await recent();
+  if (past.complete) return new Map(list.map((c) => [c.id, past.filter((x) => x.category_id === c.id).length]));
+  return new Map(await Promise.all(list.map(async (c) => [c.id, (await api.transactions({ category_id: c.id, limit: 1 })).total])));
+}
+
+let tab = 'expense';
 export async function categories(params, signal) {
   await loadCategories(signal);
-  const part = (type, title) => {
-    const list = categoriesOf(type);
-    return h('section', { class: 'cat-section' },
-      h('div', { class: 'card-head' }, h('h2', {}, title), button(type === 'expense' ? t('Thêm danh mục chi') : t('Thêm danh mục thu'), () => edit(null, type), '', { id: `add-${type}` })),
-      list.length ? h('ul', { class: 'card cat-list' }, list.map((c) => h('li', {}, emoji(c), h('span', { class: 'grow' }, c.name),
-        iconButton('edit', t('Sửa {name}', { name: c.name }), () => edit(c), { id: `c-edit-${c.id}` }),
-        iconButton('trash', t('Xoá {name}', { name: c.name }), () => remove(c)))))
-        : h('div', { class: 'card' }, emptyState(t('Chưa có danh mục nào'), t('Thêm một danh mục để bắt đầu ghi.'))));
-  };
-  return h('div', {}, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Danh mục'))),
-    h('div', { class: 'two' }, part('expense', t('Khoản chi')), part('income', t('Khoản thu'))));
+  const body = h('div', { class: 'cat-panel' });
+  function paint() {
+    const list = usualOrder(categoriesOf(tab));
+    const subs = new Map();
+    body.replaceChildren(
+      list.length ? h('ul', { class: 'card cat-list' }, list.map((c) => {
+        subs.set(c.id, h('span', { class: 'hint' }));
+        return h('li', {}, h('button', { type: 'button', id: `c-edit-${c.id}`, onclick: () => edit(c) }, emoji(c),
+          h('span', { class: 'grow' }, h('span', { class: 'name' }, c.name), subs.get(c.id)), h('span', { class: 'sr' }, t('Sửa')), icon('right')));
+      })) : h('div', { class: 'card' }, emptyState(t('Chưa có danh mục nào'), t('Thêm một danh mục để bắt đầu ghi.'))),
+      h('div', { class: 'actions start' }, button([icon('plus'), tab === 'expense' ? t('Thêm danh mục chi') : t('Thêm danh mục thu')], () => edit(null, tab), '', { id: 'add-cat' })));
+    counts(list).then((map) => { for (const [id, el] of subs) el.textContent = t('{count} khoản', { count: num(map.get(id)), n: map.get(id) }); }, () => {});
+  }
+  paint();
+  return h('div', { class: 'narrow' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Danh mục', { n: 2 }))),
+    typeSwitch(tab, (v) => { tab = v; paint(); }), body);
 }

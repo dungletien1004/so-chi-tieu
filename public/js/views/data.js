@@ -1,12 +1,11 @@
-import { api } from '../api.js';
+import { api, inSample } from '../api.js';
 import { h } from '../dom.js';
 import { backupButtons, describeBackup, lastBackupText, setLastBackup } from '../backup.js';
-import { dateText, iso, num, symbol, today } from '../format.js';
+import { dateText, iso, num, today } from '../format.js';
 import { t } from '../i18n.js';
 import { iosSteps, iosWarning } from '../notices.js';
-import { askToPersist, isIosTab, persisted, requestPersist } from '../persist.js';
-import { applySettings, installPrompt } from '../prefs.js';
-import { CURRENCIES, LANGS, settings } from '../settings.js';
+import { askToPersist, browserName, isIosTab, persisted, requestPersist } from '../persist.js';
+import { closeSample } from '../samplebook.js';
 import { changed } from '../store.js';
 import { busy, button, confirmDialog, download, errorBox, field, showErrors, toast } from '../ui.js';
 
@@ -29,60 +28,66 @@ function persistRow(state) {
   return [text, h('div', { class: 'actions start' }, ask)];
 }
 
-function whereSection(state, hasData) {
+function where() {
+  if (api.mode === 'server') return t('Sổ này nằm trong một file trên máy đang chạy Sổ Chi Tiêu.');
+  const name = browserName();
+  return name ? t('Sổ này nằm trong trình duyệt {name} trên máy này.', { name }) : t('Sổ này nằm trong trình duyệt này, trên máy này.');
+}
+function whereSection(state, total) {
   const local = api.mode === 'local';
-  return h('section', { class: `card where ${local ? 'local' : ''}` }, h('h2', {}, t('Dữ liệu đang ở đâu')),
-    h('p', {}, local
-      ? t('Trong trình duyệt này, trên thiết bị này. Không có gì được gửi đi đâu.')
-      : t('Trong file SQLite trên máy đang chạy Sổ Chi Tiêu (chế độ máy chủ cục bộ).')),
+  return h('section', { class: 'card where' }, h('h2', {}, t('Dữ liệu đang ở đâu')),
+    h('p', {}, where(), ' ', t('{count} khoản', { count: num(total), n: total }), '. ', h('span', { class: 'backup-note' }, lastBackupText())),
     local && h('p', { class: 'warn-text' }, t('Xoá dữ liệu trình duyệt hoặc gỡ trình duyệt là mất sổ. Hãy sao lưu định kỳ.')),
-    h('p', { class: 'backup-note' }, lastBackupText()),
-    h('div', { class: 'actions start' }, backupButtons({ cls: 'primary' }), installPrompt()),
-    isIosTab() && h('div', { class: 'ios-help' }, h('h3', {}, t('Đưa sổ lên Màn hình chính để khỏi mất dữ liệu')), h('p', {}, iosWarning()), iosSteps(hasData)),
+    h('div', { class: 'actions start' }, backupButtons({ cls: 'primary' })),
+    isIosTab() && h('div', { class: 'ios-help' }, h('h3', {}, t('Đưa sổ lên Màn hình chính để khỏi mất dữ liệu')), h('p', {}, iosWarning()), iosSteps(total > 0)),
     local && persistRow(state));
 }
 
-function restoreSection() {
-  const file = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain' });
-  const f = field(t('File sao lưu (.json hoặc .txt)'), file);
-  const err = errorBox();
-  const go = button(t('Xem trước và khôi phục…'), async () => {
-    const pick = file.files[0];
-    if (!showErrors({ file: f }, err, pick ? {} : { file: t('Chọn file trước.') })) return;
-    const text = await pick.text().catch(() => '');
-    const info = describeBackup(text);
-    if (!info) { f.setError(t('Đây không phải file sao lưu của Sổ Chi Tiêu.')); return; }
-    const now = await api.transactions({ limit: 1 }).catch(() => null);
-    const line = (label, value) => [h('dt', {}, label), h('dd', {}, value)];
-    let counts;
-    const done = await confirmDialog({
-      title: t('Thay toàn bộ dữ liệu hiện tại?'),
-      message: [
-        h('dl', { class: 'facts' }, line(t('File'), pick.name), info.made && line(t('Ngày sao lưu'), dateText(iso(info.made))),
-          line(t('Giao dịch'), num(info.transactions)),
-          info.from && line(t('Khoảng ngày'), info.from === info.to ? dateText(info.from) : t('{from} đến {to}', { from: dateText(info.from), to: dateText(info.to) })),
-          line(t('Danh mục'), num(info.categories)), line(t('Hạn mức'), num(info.budgets))),
-        !info.transactions && h('p', { class: 'warn-text' }, t('File này không có giao dịch nào.')),
-        h('p', {}, now && `${t('Sổ hiện tại có {n} giao dịch.', { n: now.total })} `,
-          t('Mọi giao dịch, danh mục và hạn mức đang có sẽ bị xoá và thay bằng nội dung file này. Không hoàn tác được.')),
-        h('p', {}, t('Nên giữ lại một bản của dữ liệu hiện tại trước.')), h('div', { class: 'actions start' }, backupButtons())],
-      consent: t('Tôi hiểu dữ liệu hiện tại sẽ bị thay thế'),
-      confirmLabel: t('Thay bằng file này'), busyLabel: t('Đang khôi phục…'),
-      action: async () => { counts = await api.restore(text); },
-    });
-    if (done) {
-      // Dữ liệu vừa khôi phục đang nằm trong chính file đó, nên lần sao lưu gần nhất là ngày của file.
-      setLastBackup(info.made && info.made <= new Date() ? info.made.toISOString() : '');
-      askToPersist();
-      toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(counts.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
-      changed();
-    }
-  });
-  file.addEventListener('change', () => f.setError(''));
-  return h('section', { class: 'card' }, h('h2', {}, t('Khôi phục từ file sao lưu')),
-    h('p', {}, t('Dùng khi đổi máy, đổi trình duyệt, hoặc muốn quay lại một bản cũ.')), f.el, err, h('div', { class: 'actions start' }, go));
+/* ---------- Khôi phục ---------- */
+/** Nút chọn file: ô file thật nằm trong nhãn, vì chữ "Choose File" của trình duyệt theo ngôn ngữ của máy. */
+function filePicker(label, accept, onpick, cls = '') {
+  const input = h('input', { type: 'file', class: 'sr', accept });
+  input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; if (f) onpick(f); });
+  return h('label', { class: `btn file ${cls}` }, input, label);
 }
 
+async function restoreFrom(pick) {
+  const text = await pick.text().catch(() => '');
+  const info = describeBackup(text);
+  if (!info) { toast(t('Đây không phải file sao lưu của Sổ Chi Tiêu.'), 'bad'); return; }
+  const now = await api.transactions({ limit: 1 }).catch(() => null);
+  const fresh = now?.total === 0; // sổ trống thì không có gì để mất, khỏi bắt đánh dấu
+  const line = (label, value) => [h('dt', {}, label), h('dd', {}, value)];
+  let counts;
+  const done = await confirmDialog({
+    title: fresh ? t('Mở sổ từ file này?') : t('Thay toàn bộ dữ liệu hiện tại?'),
+    message: [
+      h('dl', { class: 'facts' }, line(t('File'), pick.name), info.made && line(t('Ngày sao lưu'), dateText(iso(info.made))),
+        line(t('Giao dịch'), num(info.transactions)),
+        info.from && line(t('Khoảng ngày'), info.from === info.to ? dateText(info.from) : t('{from} đến {to}', { from: dateText(info.from), to: dateText(info.to) })),
+        line(t('Danh mục', { n: 2 }), num(info.categories)), line(t('Hạn mức'), num(info.budgets))),
+      !info.transactions && h('p', { class: 'warn-text' }, t('File này không có giao dịch nào.')),
+      fresh ? h('p', {}, t('Danh mục và hạn mức hiện có sẽ được thay bằng nội dung file này.')) : [h('p', {}, now && `${t('Sổ hiện tại có {n} giao dịch.', { n: now.total })} `,
+        t('Mọi giao dịch, danh mục và hạn mức đang có sẽ bị xoá và thay bằng nội dung file này. Không hoàn tác được.')),
+      h('p', {}, t('Nên giữ lại một bản của dữ liệu hiện tại trước.')), h('div', { class: 'actions start' }, backupButtons())]],
+    consent: fresh ? undefined : t('Tôi hiểu dữ liệu hiện tại sẽ bị thay thế'),
+    confirmLabel: fresh ? t('Khôi phục') : t('Thay bằng file này'), busyLabel: t('Đang khôi phục…'), safe: fresh,
+    action: async () => { counts = await api.restore(text); },
+  });
+  if (!done) return;
+  // Dữ liệu vừa khôi phục đang nằm trong chính file đó, nên lần sao lưu gần nhất là ngày của file.
+  setLastBackup(info.made && info.made <= new Date() ? info.made.toISOString() : '');
+  askToPersist();
+  toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(counts.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
+  changed();
+}
+export const restorePicker = (label, cls = '') => filePicker(label, '.json,.txt,application/json,text/plain', restoreFrom, cls);
+
+const restoreSection = () => h('section', { class: 'card' }, h('h2', {}, t('Khôi phục từ file sao lưu')),
+  h('p', {}, t('Dùng khi đổi máy, đổi trình duyệt, hoặc muốn quay lại một bản cũ.'), ' ', t('Bạn sẽ xem trước nội dung file rồi mới quyết định.')),
+  h('div', { class: 'actions start' }, restorePicker(t('Chọn file…'))));
+
+/* ---------- CSV ---------- */
 function exportSection() {
   const from = h('input', { type: 'date' });
   const to = h('input', { type: 'date' });
@@ -116,54 +121,33 @@ function importResult() {
 }
 
 function importSection() {
-  const file = h('input', { type: 'file', accept: '.csv,text/csv' });
-  const f = field(t('File CSV'), file);
   const err = errorBox();
-  const b = button(t('Nhập file'), async () => {
-    const pick = file.files[0];
-    if (!showErrors({ csv: f }, err, pick ? {} : { csv: t('Chọn file trước.') })) return;
+  const pick = filePicker(t('Chọn file…'), '.csv,text/csv', async (file) => {
+    err.hidden = true;
     let text;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await pick.arrayBuffer()); } catch {
-      f.setError(t('File không phải mã hoá UTF-8. Trong Excel, chọn lưu dạng “CSV UTF-8”.'));
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch {
+      showErrors({}, err, {}, t('File không phải mã hoá UTF-8. Trong Excel, chọn lưu dạng “CSV UTF-8”.'));
       return;
     }
     try {
-      const res = await busy(b, t('Đang nhập…'), () => api.importCsv(text));
-      if (!res) return;
+      pick.classList.add('busy');
+      const res = await api.importCsv(text);
       if (res.imported) askToPersist();
-      lastImport = { name: pick.name, ...res };
+      lastImport = { name: file.name, ...res };
       toast(t('Đã nhập {ok} dòng, bỏ qua {bad} dòng.', { ok: num(res.imported), bad: num(res.skipped) }), res.imported ? 'ok' : 'bad');
       changed();
-    } catch (e) { showErrors({ csv: f }, err, e.fields, e.message); }
+    } catch (e) { showErrors({}, err, e.fields, e.message); } finally { pick.classList.remove('busy'); }
   });
-  file.addEventListener('change', () => f.setError(''));
   return h('section', { class: 'card' }, h('h2', {}, t('Nhập CSV')),
     h('p', {}, t('Dòng đầu phải là tên cột, giống file xuất ra. Danh mục chưa có sẽ được tạo thêm. Nhập cùng một file hai lần sẽ bị trùng khoản.')),
     h('pre', { class: 'sample', tabindex: '0', 'aria-label': t('Ví dụ định dạng CSV') },
       `date,type,category,amount,note\n2026-01-15,expense,${t('Ăn uống')},45000,${t('Cơm trưa')}\n2026-01-31,income,${t('Lương')},16000000,`),
-    f.el, err, h('div', { class: 'actions start' }, b), importResult());
-}
-
-function settingsSection() {
-  const select = (id, options, value, onchange) => {
-    const el = h('select', { id }, options.map(([v, l]) => h('option', { value: v }, l)));
-    el.value = value;
-    el.addEventListener('change', () => onchange(el.value));
-    return el;
-  };
-  const names = new Intl.DisplayNames([settings.lang], { type: 'currency' });
-  const often = h('input', { type: 'checkbox', id: 's-order', checked: settings.catOrder === 'often', onchange: () => applySettings({ catOrder: often.checked ? 'often' : 'fixed' }) });
-  return h('section', { class: 'card' }, h('h2', {}, t('Cài đặt')), h('div', { class: 'settings' },
-    field(t('Ngôn ngữ'), select('s-lang', Object.entries(LANGS), settings.lang, (v) => applySettings({ lang: v }))).el,
-    field(t('Tiền tệ'), select('s-currency', CURRENCIES.map((c) => [c, `${c}, ${names.of(c)}`]), settings.currency, (v) => applySettings({ currency: v })),
-      { hint: t('Chỉ đổi ký hiệu ({symbol}), không quy đổi số tiền đã ghi. Số tiền luôn là số nguyên.', { symbol: symbol() }) }).el,
-    field(t('Màu giao diện'), select('s-theme', [['system', t('Theo hệ thống')], ['light', t('Sáng')], ['dark', t('Tối')]], window.sctTheme.get(), (v) => applySettings({ theme: v }))).el,
-    h('label', { class: 'consent' }, often, h('span', {}, t('Xếp danh mục hay dùng lên trước khi chọn'), h('span', { class: 'hint block' }, t('Tắt đi để giữ thứ tự cố định.'))))));
+    err, h('div', { class: 'actions start' }, pick), importResult());
 }
 
 function wipeSection() {
   if (!api.wipe) return null;
-  return h('section', { class: 'card' }, h('h2', {}, t('Xoá sạch dữ liệu')),
+  return h('section', { class: 'card wipe' }, h('h2', {}, t('Xoá sạch dữ liệu')),
     h('p', {}, t('Xoá mọi giao dịch, danh mục và hạn mức trong trình duyệt này rồi bắt đầu lại với danh mục mặc định.')),
     h('div', { class: 'actions start' }, button(t('Xoá sạch…'), async () => {
       const done = await confirmDialog({
@@ -175,8 +159,12 @@ function wipeSection() {
 }
 
 export async function data() {
-  const local = api.mode === 'local';
-  const [state, any] = await Promise.all([local ? persisted() : null, local ? api.transactions({ limit: 1 }) : null]);
-  return h('div', {}, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Dữ liệu và cài đặt'))),
-    h('div', { class: 'two' }, whereSection(state, any?.total > 0), settingsSection(), restoreSection(), exportSection(), importSection(), wipeSection()));
+  const head = h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Sao lưu và dữ liệu')));
+  if (inSample()) {
+    return h('div', { class: 'narrow' }, head, h('section', { class: 'card' },
+      h('p', {}, t('Bạn đang ở sổ mẫu nên không có gì để sao lưu. Mở sổ của bạn để sao lưu, khôi phục hoặc xuất dữ liệu.')),
+      h('div', { class: 'actions start' }, button(t('Mở sổ của tôi'), closeSample, 'primary'))));
+  }
+  const [state, any] = await Promise.all([api.mode === 'local' ? persisted() : null, api.transactions({ limit: 1 })]);
+  return h('div', { class: 'narrow stack' }, head, whereSection(state, any.total), restoreSection(), exportSection(), importSection(), wipeSection());
 }

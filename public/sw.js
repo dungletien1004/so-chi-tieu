@@ -1,9 +1,10 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = '069b162af5ec';
+const VERSION = 'a2715a86f5ea';
 const SHELL = [
   './',
   './css/app.css',
+  './fonts/baloo700.woff2',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -16,17 +17,22 @@ const SHELL = [
   './js/backup.js',
   './js/charts-scale.js',
   './js/charts.js',
+  './js/compare.js',
   './js/core.js',
   './js/dom.js',
   './js/early.js',
   './js/en.js',
   './js/errors.js',
+  './js/feedback.js',
   './js/format.js',
   './js/guess.js',
   './js/history.js',
   './js/i18n.js',
   './js/idb.js',
+  './js/insights.js',
   './js/main.js',
+  './js/memstore.js',
+  './js/menu.js',
   './js/nav.js',
   './js/notices.js',
   './js/persist.js',
@@ -34,6 +40,7 @@ const SHELL = [
   './js/quick.js',
   './js/quickparse.js',
   './js/sample.js',
+  './js/samplebook.js',
   './js/settings.js',
   './js/store.js',
   './js/text.js',
@@ -43,8 +50,12 @@ const SHELL = [
   './js/views/categories.js',
   './js/views/dashboard.js',
   './js/views/data.js',
+  './js/views/more.js',
+  './js/views/parts.js',
   './js/views/rows.js',
+  './js/views/settings.js',
   './js/views/transactions.js',
+  './js/views/welcome.js',
   './manifest.webmanifest',
 ];
 const CACHE = `sochitieu-${VERSION}`;

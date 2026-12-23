@@ -1,11 +1,13 @@
 // Nhập nhanh một dòng: ô gõ dùng chung, và thanh nhập nhanh ở đầu Tổng quan, Giao dịch.
 import { MAX_NOTE } from './core.js';
 import { h, icon } from './dom.js';
-import { MAX_AMOUNT, calcMoney, dateText, dayName, isDate, money, num, today } from './format.js';
+import { savedToast } from './feedback.js';
+import { MAX_AMOUNT, calcMoney, dayLabel, isDate, money, num, today } from './format.js';
 import { guessCategory } from './guess.js';
 import { t } from './i18n.js';
 import { parseQuick } from './quickparse.js';
 import { settings } from './settings.js';
+import { api } from './api.js';
 import { addEntry, allCategories, categoriesOf, category, changed, ensureCategories, recent } from './store.js';
 import { openTxForm } from './txform.js';
 import { busy, button, errorText, uid } from './ui.js';
@@ -13,11 +15,23 @@ import { busy, button, errorText, uid } from './ui.js';
 export const guessFor = (note, past, type) => guessCategory(note, { categories: allCategories(), past, type, lang: settings.lang });
 const SIGNS = { '+': 'income', '-': 'expense', '': '' };
 
+// Ba mức tiền (bữa ăn, xăng, lương) hợp với từng tiền tệ, để mẫu bấm vào là một khoản nghe được.
+const TIMES = { KRW: 1000, JPY: 100, TWD: 30, THB: 30, CNY: 6 };
+export function examples() {
+  const names = [t('phở'), t('đổ xăng'), t('lương')];
+  if (settings.currency === 'VND') {
+    const amounts = ['45k', '80k', settings.lang === 'en' ? '12m' : '12tr'];
+    return { hint: t('cà phê 35k'), list: names.map((x, i) => `${x} ${amounts[i]}`) };
+  }
+  const by = TIMES[settings.currency] || 1;
+  return { hint: `${t('cà phê')} ${4 * by}`, list: names.map((x, i) => `${x} ${[12, 40, 3000][i] * by}`) };
+}
+
 /** Ô gõ một dòng. `onsubmit` được gọi khi người dùng chọn số tiền sau lần bấm Lưu bị giữ lại. */
-export function quickLine({ id = uid('quick'), onchange, onsubmit }) {
+export function quickLine({ id = uid('quick'), placeholder, onchange, onsubmit }) {
   let choice = null; // { amount, times }: người dùng đã chọn có nhân 1.000 hay không
   let waiting = false;
-  const input = h('input', { type: 'text', id, class: 'quick-input', autocomplete: 'off', enterkeyhint: 'done', maxlength: 300, placeholder: t('Ví dụ: cà phê 35k') });
+  const input = h('input', { type: 'text', id, class: 'quick-input', autocomplete: 'off', enterkeyhint: 'done', maxlength: 300, placeholder });
   const ask = h('div', { class: 'quick-ask', role: 'group', 'aria-label': t('Chọn số tiền'), hidden: true });
 
   const line = {
@@ -52,7 +66,7 @@ export function quickLine({ id = uid('quick'), onchange, onsubmit }) {
 export function amountProblem(p) {
   if (p.problem === 'max') return t('Số tiền tối đa là {max}.', { max: num(MAX_AMOUNT) });
   if (p.problem === 'decimal') return t('Sổ chỉ ghi số nguyên. Hãy bỏ phần lẻ.');
-  return t('Chưa thấy số tiền. Gõ ví dụ: cà phê 35k');
+  return t('Chưa thấy số tiền. Gõ ví dụ: {text}', { text: examples().hint });
 }
 
 /* ---------- Thanh nhập nhanh ---------- */
@@ -68,13 +82,12 @@ export function createQuickBar() {
   let past = [];
   let set = {}; // những phần người dùng đã sửa trong thẻ xem trước; gõ tiếp ở ô trên không đè lên
   let sending = false;
-  let own = false; // đang tự báo dữ liệu đổi
 
-  const line = quickLine({ id: 'quick', onchange: () => { err.hidden = true; line.input.removeAttribute('aria-invalid'); saved.hidden = true; paint(); }, onsubmit: () => submit() });
+  const line = quickLine({ id: 'quick', placeholder: t('Ví dụ: {text}', { text: examples().hint }), onchange: () => { err.hidden = true; line.input.removeAttribute('aria-invalid'); paint(); }, onsubmit: () => submit() });
   const err = h('p', { class: 'field-error', id: 'quick-err', role: 'alert', hidden: true });
-  const hint = h('p', { class: 'hint', id: 'quick-hint' }, t('Gõ rồi nhấn Enter. Có thể kèm ngày: “hôm qua grab 52k”, “t7 siêu thị 450k”.'));
-  const saved = h('div', { class: 'quick-saved', hidden: true });
-  const status = h('p', { class: 'sr', role: 'status' });
+  const hint = h('p', { class: 'hint', id: 'quick-hint' }, settings.currency === 'VND'
+    ? t('Gõ rồi nhấn Enter. Có thể kèm ngày: “hôm qua grab 52k”, “t7 siêu thị 450k”.')
+    : t('Gõ rồi nhấn Enter. Có thể kèm ngày, như “{text}”.', { text: `${t('hôm qua')} ${examples().list[0]}` }));
   line.input.setAttribute('aria-describedby', 'quick-hint quick-err');
 
   const part = (key, control) => {
@@ -83,7 +96,11 @@ export function createQuickBar() {
     return { control, label, el: h('div', { class: `part ${key}` }, label, control) };
   };
   const amount = part('amount', h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: '0' }));
-  const date = part('date', h('input', { type: 'date', min: '1900-01-01', max: '2100-12-31' }));
+  // Ô ngày của trình duyệt viết ngày theo ngôn ngữ của máy, nên để nó trong suốt dưới chữ của app.
+  const dayText = h('span', { 'aria-hidden': 'true' });
+  const date = part('date', h('input', { type: 'date', min: '1900-01-01', max: '2100-12-31',
+    onclick: () => { try { date.control.showPicker(); } catch { /* trình duyệt cũ: gõ ngày bằng bàn phím */ } } }));
+  date.el.append(h('div', { class: 'part-face' }, dayText, icon('down'), date.control));
   const cat = part('cat', h('select'));
   const note = part('note', h('input', { type: 'text', maxlength: MAX_NOTE, autocomplete: 'off' }));
   const more = h('p', { class: 'hint', hidden: true }, t('Có nhiều số tiền trong dòng này, chỉ số đầu tiên được ghi.'));
@@ -105,7 +122,7 @@ export function createQuickBar() {
     const empty = !line.input.value.trim();
     if (empty) set = {};
     preview.hidden = empty;
-    hint.hidden = !empty || !saved.hidden;
+    hint.hidden = !empty;
     more.hidden = true;
     if (empty) return;
     const { p, body } = current();
@@ -115,9 +132,10 @@ export function createQuickBar() {
     amount.label.textContent = income ? t('Số tiền thu') : t('Số tiền chi');
     amount.el.classList.toggle('income', income);
     put(amount.control, body.amount ? num(body.amount) : '');
-    date.label.textContent = dayName(body.date);
+    date.label.textContent = t('Ngày');
+    dayText.textContent = dayLabel(body.date);
     put(date.control, body.date);
-    cat.label.textContent = t('Danh mục');
+    cat.label.textContent = t('Danh mục', { n: 1 });
     const none = !body.category_id && h('option', { value: '' }, income ? t('Thu khác') : t('Khác'));
     cat.control.replaceChildren(...[none, ...[['expense', t('Chi')], ['income', t('Thu')]].map(([type, label]) => categoriesOf(type).length > 0 &&
       h('optgroup', { label }, categoriesOf(type).map((c) => h('option', { value: String(c.id) }, `${c.icon} ${c.name}`))))].filter(Boolean));
@@ -143,9 +161,11 @@ export function createQuickBar() {
     if (sending) return;
     sending = true;
     const text = line.input.value;
+    const book = api;
     try {
       await ensureCategories();
       past = await recent();
+      if (api !== book) return; // vừa đổi sang sổ khác
       const { body, unsure, problem, p } = current();
       if (unsure) { line.hold(); return; }
       if (problem || body.amount > MAX_AMOUNT) {
@@ -160,11 +180,9 @@ export function createQuickBar() {
       line.clear();
       // Gõ tiếp trong lúc đang lưu thì giữ phần mới.
       if (typed !== text && typed.startsWith(text)) line.input.value = typed.slice(text.length);
-      told(tx);
       paint();
-      own = true;
       changed();
-      own = false;
+      savedToast(tx);
     } catch (e) {
       if (e.name !== 'ApiError') console.error(e);
       fail(e.name === 'ApiError' ? errorText(e) : t('Màn hình này gặp lỗi. Hãy thử lại.'));
@@ -172,23 +190,14 @@ export function createQuickBar() {
       sending = false;
     }
   }
-  function told(tx) {
-    const c = category(tx.category_id);
-    const text = `${t('Đã lưu {type} {amount}, {category}.', { type: (tx.type === 'income' ? t('Thu') : t('Chi')).toLowerCase(), amount: money(tx.amount), category: c.name })} ${dayName(tx.date)}, ${dateText(tx.date)}`;
-    status.textContent = text;
-    saved.replaceChildren(icon('ok'), h('span', { class: 'grow', 'aria-hidden': 'true' }, text), button(t('Sửa'), () => openTxForm(tx), 'quiet'));
-    saved.hidden = false;
-  }
 
-  const save = h('button', { type: 'submit', class: 'btn primary' }, t('Lưu'));
+  const save = h('button', { type: 'submit', class: 'btn primary' }, t('Ghi'));
   const el = h('form', { class: 'quick', novalidate: true, 'aria-label': t('Nhập nhanh'), onsubmit: (e) => { e.preventDefault(); submit(); } },
     h('div', { class: 'quick-row' }, h('label', { for: 'quick', class: 'sr' }, t('Nhập nhanh một khoản')), line.input, save),
-    line.ask, err, preview, more, saved, hint, status);
+    line.ask, err, preview, more, hint);
   return {
     el,
     /** Danh mục hoặc lịch sử vừa đổi. */
     async refresh() { past = await recent(); paint(); },
-    /** Dữ liệu vừa đổi ở nơi khác: khoản vừa lưu có thể đã bị sửa hoặc xoá nên thôi mời sửa. */
-    outdated() { if (!own) { saved.hidden = true; status.textContent = ''; paint(); } },
   };
 }

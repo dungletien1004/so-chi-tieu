@@ -1,4 +1,5 @@
-import { api } from './api.js';
+import { api, inSample } from './api.js';
+import { markFresh } from './feedback.js';
 import { t } from './i18n.js';
 import { askToPersist } from './persist.js';
 
@@ -18,7 +19,7 @@ export const category = (id) =>
 const PAGE = 500;
 const MAX_PAST = 1000;
 let past = null;
-/** Tối đa 1.000 giao dịch mới nhất, mới trước. Chỉ phục vụ gợi ý nên tải lỗi thì coi như chưa có. */
+/** Tối đa 1.000 giao dịch mới nhất, mới trước; `complete` là true khi đó là toàn bộ sổ. Chỉ phục vụ gợi ý nên tải lỗi thì coi như chưa có. */
 export function recent() {
   return (past ||= (async () => {
     const first = await api.transactions({ limit: PAGE });
@@ -28,6 +29,7 @@ export function recent() {
       if (!more.length) break;
       items.push(...more);
     }
+    items.complete = items.length >= first.total;
     return items;
   })().catch(() => { past = null; return []; }));
 }
@@ -42,8 +44,18 @@ export async function addEntry(body) {
     await loadCategories();
   }
   const tx = await api.createTransaction({ ...body, category_id });
+  markFresh(tx);
   askToPersist();
   return tx;
+}
+
+/** Có thùng rác thì xoá không cần hỏi lại, vì lấy lại được đúng khoản cũ. */
+export const hasTrash = () => typeof api.restoreTransaction === 'function';
+/** Hoàn tác việc xoá. Chưa có thùng rác thì ghi lại một khoản giống hệt. */
+export function putBack(tx) {
+  if (hasTrash()) return api.restoreTransaction(tx.id);
+  const { id, uid, created_at, updated_at, deleted_at, pending, recurring_id, occurrence_date, ...body } = tx;
+  return api.createTransaction(body);
 }
 
 /* Báo cho màn hình hiện tại, và các tab khác đang mở, tải lại sau khi dữ liệu đổi. */
@@ -51,9 +63,12 @@ const channel = 'BroadcastChannel' in globalThis ? new BroadcastChannel('sochiti
 export function changed() {
   past = null;
   window.dispatchEvent(new Event('data-changed'));
-  channel?.postMessage('changed');
+  if (!inSample()) channel?.postMessage('changed');
 }
+/** Vừa đổi sang sổ khác (sổ mẫu và ngược lại): quên mọi thứ đã tải. */
+export function forget() { list = past = null; }
 channel?.addEventListener('message', () => {
+  if (inSample()) return; // khi quay về sổ thật, mọi thứ được tải lại
   past = null;
   if (!document.querySelector('dialog[open]')) window.dispatchEvent(new Event('data-changed'));
 });

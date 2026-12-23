@@ -26,8 +26,8 @@ test('đọc và viết số tiền kiểu Anh', () => {
   settings.currency = 'USD';
   assert.equal(format.money(1500), '$1,500');
   assert.equal(format.compact(1500000), '1.5M');
-  assert.equal(t('{count} giao dịch', { count: 1, n: 1 }), '1 entry');
-  assert.equal(t('{count} giao dịch', { count: 2, n: 2 }), '2 entries');
+  assert.equal(t('{count} khoản', { count: 1, n: 1 }), '1 entry');
+  assert.equal(t('{count} khoản', { count: 2, n: 2 }), '2 entries');
 });
 
 test('viết số tiền và ngày kiểu Việt', () => {

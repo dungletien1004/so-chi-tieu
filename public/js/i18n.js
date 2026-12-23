@@ -22,4 +22,5 @@ export function translateStatic() {
     el.textContent = t(el.dataset.t);
   }
   document.getElementById('nav').setAttribute('aria-label', t('Chính'));
+  document.querySelector('meta[name=description]').content = t('Sổ thu chi cá nhân: ghi nhanh, chạy offline, dữ liệu nằm trên máy của bạn.');
 }

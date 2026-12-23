@@ -23,3 +23,16 @@ export async function connect({ forceLocal = false } = {}) {
   writeSetting('mode', 'local');
   return true;
 }
+
+/* ---------- Sổ mẫu ---------- */
+let own = null;
+export const inSample = () => own !== null;
+/** Tạm dùng `book` (sổ mẫu) thay cho sổ thật, tới khi takeBack(). */
+export function lend(book) {
+  own ??= api;
+  api = book;
+}
+export function takeBack() {
+  if (own) api = own;
+  own = null;
+}

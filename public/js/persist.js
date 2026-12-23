@@ -20,8 +20,13 @@ export async function askToPersist() {
   await requestPersist();
 }
 
-/* ---------- iPhone, iPad ---------- */
+/* ---------- Trình duyệt nào ---------- */
 const ua = globalThis.navigator?.userAgent || '';
+// Trình duyệt dựng trên Chromium cũng tự khai là Chrome, nên xét chúng trước.
+const BROWSERS = [[/coc_coc/i, 'Cốc Cốc'], [/Edg(A|iOS)?\//, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/Firefox|FxiOS/, 'Firefox'], [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']];
+export const browserName = () => BROWSERS.find(([re]) => re.test(ua))?.[1] || '';
+
+/* ---------- iPhone, iPad ---------- */
 // iPadOS tự khai là Macintosh; Mac thật không có màn hình cảm ứng.
 export const isIos = () => /iP(hone|ad|od)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;

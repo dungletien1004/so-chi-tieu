@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { MAX_AMOUNT, addMonths, calcMoney, canon, isMonth, isSum, money, monthName, monthOption, num, parseMoney, spell, symbol, thisMonth } from './format.js';
+import { MAX_AMOUNT, addMonths, calcMoney, canon, isMonth, isSum, money, monthName, monthOption, monthTitle, num, parseMoney, spell, symbol, thisMonth } from './format.js';
 import { t } from './i18n.js';
 
 let seq = 0;
@@ -13,23 +13,41 @@ export const emoji = (c, cls = '') =>
   h('span', { class: `emoji ${cls}`, 'aria-hidden': 'true', style: { '--c': c.color } }, c.icon);
 
 /* ---------- Thông báo ngắn ---------- */
-export function toast(message, kind = 'ok', action) {
+/**
+ * `actions`: các nút trong thông báo; bấm nút nào thì thông báo cũng đóng. `ms`: thời gian hiện, bỏ trống khi có nút thì ở lại tới khi đóng.
+ * Đang trỏ chuột hoặc đặt tiêu điểm vào thì không tự tắt, để kịp đọc và kịp bấm.
+ */
+export function toast(message, kind = 'ok', actions = null, ms = actions ? 0 : kind === 'bad' ? 9000 : 4000) {
   const box = document.getElementById('toasts');
-  const el = h('div', { class: `toast ${kind}` }, icon(kind === 'ok' ? 'ok' : 'warn'), h('span', {}, message), action,
-    iconButton('close', t('Đóng thông báo'), () => el.remove()));
+  const el = h('div', { class: `toast ${kind}` }, icon(kind === 'bad' ? 'warn' : 'ok'), h('span', {}, message),
+    actions && h('div', { class: 'toast-actions', onclick: () => el.remove() }, actions),
+    !(actions && ms) && iconButton('close', t('Đóng thông báo'), () => el.remove()));
+  // Chỉ hoàn tác được việc gần nhất, nên lời mời hoàn tác cũ biến mất khi có lời mời mới.
+  if (actions && ms) { box.querySelector('.undoable')?.remove(); el.classList.add('undoable'); }
   box.append(el);
   while (box.children.length > 3) box.firstChild.remove();
-  if (!action) setTimeout(() => el.remove(), kind === 'ok' ? 4000 : 9000);
+  if (!ms) return;
+  let timer;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => el.remove(), ms); };
+  const hold = () => clearTimeout(timer);
+  el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') hold(); });
+  el.addEventListener('pointerleave', wait);
+  el.addEventListener('focusin', hold);
+  el.addEventListener('focusout', wait);
+  wait();
 }
 
 /* ---------- Trạng thái ---------- */
 export const emptyState = (title, text, ...actions) =>
-  h('div', { class: 'empty' }, h('p', { class: 'empty-title' }, title), text && h('p', {}, text),
+  h('div', { class: 'empty' }, title && h('p', { class: 'empty-title' }, title), text && h('p', {}, text),
     actions.some(Boolean) && h('div', { class: 'actions center' }, actions));
 
 export const errorState = (err, retry, ...more) =>
   h('div', { class: 'empty', role: 'alert' }, h('p', { class: 'empty-title' }, t('Chưa tải được dữ liệu')),
     h('p', {}, err.message), h('div', { class: 'actions center' }, button(t('Thử lại'), retry, 'primary'), more));
+
+/** Lỗi của riêng một thẻ: chỉ thay nội dung thẻ đó. */
+export const cardError = (retry) => h('div', { class: 'card-error', role: 'alert' }, h('span', {}, t('Không đọc được phần này.')), button(t('Thử lại'), retry));
 
 /** Khoá nút và đổi nhãn trong lúc chờ; bấm lần nữa khi đang chạy thì bỏ qua. */
 export async function busy(btn, label, fn) {
@@ -56,7 +74,10 @@ function tabStops(root) {
   });
 }
 
-export function openDialog({ title, body, cls = '', role }) {
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** `light`: hộp chọn nhanh, bấm ra ngoài là đóng. */
+export function openDialog({ title, body, cls = '', role, light = false }) {
   const id = uid('dlg');
   const opener = document.activeElement;
   let locked = false;
@@ -65,10 +86,16 @@ export function openDialog({ title, body, cls = '', role }) {
     h('div', { class: 'dialog-head' }, h('h2', { id }, title), iconButton('close', t('Đóng'), () => ctl.close())), body);
   const ctl = {
     dialog,
-    get open() { return dialog.open; },
+    get open() { return dialog.open && !dialog.classList.contains('closing'); },
     /** Giữ dialog mở trong lúc đang gửi dữ liệu. */
     lock(v) { locked = v; },
-    close(v) { if (!locked && dialog.open) { value = v; dialog.close(); } },
+    close(v) {
+      if (locked || !dialog.open || dialog.classList.contains('closing')) return;
+      value = v;
+      if (still()) { dialog.close(); return; }
+      dialog.classList.add('closing');
+      setTimeout(() => dialog.close(), 180);
+    },
   };
   ctl.closed = new Promise((resolve) => {
     dialog.addEventListener('close', () => {
@@ -90,6 +117,7 @@ export function openDialog({ title, body, cls = '', role }) {
     if (e.shiftKey && (same(stops[0]) || at === dialog)) { e.preventDefault(); stops.at(-1).focus(); }
     else if (!e.shiftKey && same(stops.at(-1))) { e.preventDefault(); stops[0].focus(); }
   });
+  if (light) dialog.addEventListener('click', (e) => { if (e.target === dialog) ctl.close(); });
   document.body.append(dialog);
   dialog.showModal();
   return ctl;
@@ -105,9 +133,9 @@ export const errorText = (e) => [e.message, ...Object.entries(e.fields || {}).sl
 
 /**
  * Hỏi xác nhận rồi chạy `action`; lỗi hiện ngay trong hộp thoại. Trả về true nếu đã làm xong.
- * `onError(err)` có thể trả về nội dung thay cho câu báo lỗi. `consent`: câu phải đánh dấu trước.
+ * `onError(err)` có thể trả về nội dung thay cho câu báo lỗi. `consent`: câu phải đánh dấu trước. `safe`: việc này không làm mất gì.
  */
-export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đang xoá…'), action, onError, consent }) {
+export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đang xoá…'), action, onError, consent, safe = false }) {
   const err = errorBox();
   const check = consent ? h('input', { type: 'checkbox' }) : null;
   const cancel = button(t('Huỷ'), () => ctl.close(false));
@@ -133,7 +161,7 @@ export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đa
       if (custom) ok.hidden = true;
       cancel.focus();
     }
-  }, 'danger');
+  }, safe ? 'primary' : 'danger');
   const ctl = openDialog({
     title, role: 'alertdialog', cls: 'small',
     body: h('div', { class: 'dialog-body' }, message, check && h('label', { class: 'consent' }, check, h('span', {}, consent)),
@@ -248,7 +276,7 @@ export function moneyInput(value, props = {}) {
       h('div', { class: 'money-box' }, input, h('span', { class: 'unit', 'aria-hidden': 'true' }, symbol())), plus, zeros), read),
     /** Trả { value } hoặc { error }. */
     read() {
-      if (!input.value.trim()) return { error: t('Nhập số tiền.') };
+      if (!input.value.trim()) return { error: t('Nhập số tiền, ví dụ 35k.') };
       const n = calcMoney(input.value);
       if (n === null) return { error: t('Số tiền chưa đúng. Ví dụ: 50.000, 50k hoặc 1,5tr.') };
       if (n <= 0) return { error: t('Số tiền phải là số nguyên lớn hơn 0.') };
@@ -259,27 +287,44 @@ export function moneyInput(value, props = {}) {
 }
 
 /* ---------- Chọn tháng ---------- */
-export function monthPicker(month, go) {
+/** Bảng 12 tháng của một năm. Trả về tháng được chọn hoặc undefined. */
+function pickMonth(month) {
+  let year = Number(month.slice(0, 4));
   const now = thisMonth();
-  const [y, m] = month.split('-').map(Number);
-  const ny = Number(now.slice(0, 4));
-  const years = [];
-  for (let i = Math.min(y, ny - 9); i <= Math.max(y, ny + 1); i++) years.push(i);
-  const mSel = h('select', { id: 'pick-month', 'aria-label': t('Tháng') },
-    Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1) }, monthOption(i + 1))));
-  const ySel = h('select', { id: 'pick-year', 'aria-label': t('Năm') }, years.map((i) => h('option', { value: String(i) }, i)));
-  mSel.value = String(m);
-  ySel.value = String(y);
-  const pick = () => go(`${ySel.value}-${mSel.value.padStart(2, '0')}`);
-  mSel.addEventListener('change', pick);
-  ySel.addEventListener('change', pick);
+  const title = h('strong', { class: 'figure', role: 'status' });
+  const grid = h('div', { class: 'month-grid' });
+  const step = (n, name, label) => iconButton(name, label, () => { year += n; paint(); });
+  const prev = step(-1, 'left', t('Năm trước'));
+  const next = step(1, 'right', t('Năm sau'));
+  function paint() {
+    title.textContent = year;
+    prev.disabled = !isMonth(`${year - 1}-12`);
+    next.disabled = !isMonth(`${year + 1}-01`);
+    grid.replaceChildren(...Array.from({ length: 12 }, (_, i) => {
+      const m = `${year}-${String(i + 1).padStart(2, '0')}`;
+      return button(monthOption(i + 1), () => ctl.close(m), m === now ? 'now' : '',
+        { 'aria-pressed': String(m === month), 'aria-label': `${monthName(m)}${m === now ? `, ${t('Tháng này')}` : ''}` });
+    }));
+  }
+  const ctl = openDialog({
+    title: t('Chọn tháng'), cls: 'small', light: true,
+    body: h('div', { class: 'dialog-body' }, h('div', { class: 'year-row' }, prev, title, next), grid),
+  });
+  paint();
+  grid.querySelector('[aria-pressed=true]')?.focus();
+  return ctl.closed;
+}
+
+export function monthPicker(month, go) {
   const step = (n, name, id) => {
     const to = addMonths(month, n);
     return iconButton(name, t('Xem {month}', { month: monthName(to) }), () => go(to), { id, disabled: !isMonth(to) });
   };
+  const open = h('button', { type: 'button', class: 'btn quiet month', id: 'pick-month', 'aria-haspopup': 'dialog',
+    onclick: async () => { const to = await pickMonth(month); if (to && to !== month) go(to); } },
+  h('span', { class: 'sr' }, `${t('Chọn tháng')}: `), monthTitle(month), icon('down'));
   return h('div', { class: 'months', role: 'group', 'aria-label': t('Chọn tháng') },
-    step(-1, 'left', 'month-prev'), mSel, ySel, step(1, 'right', 'month-next'),
-    month !== now && button(t('Tháng này'), () => go(now), 'quiet', { id: 'month-now' }));
+    step(-1, 'left', 'month-prev'), open, step(1, 'right', 'month-next'));
 }
 
 /* ---------- Tiến độ ngân sách ---------- */
@@ -290,13 +335,22 @@ export function budgetState(spent, limit) {
   if (r >= 0.8) return { key: 'near', label: t('Sắp chạm hạn mức') };
   return { key: 'ok', label: t('Trong hạn mức') };
 }
-export function progress(name, spent, limit) {
+/** `mark`: phần tháng đã qua (0..1), vẽ thành vạch để biết đang tiêu nhanh hay chậm hơn ngày. */
+export function progress(name, spent, limit, mark = null) {
   const st = budgetState(spent, limit);
   const p = Math.round((spent / limit) * 100);
   return h('div', {
     class: `bar ${st.key}`, role: 'progressbar', 'aria-label': t('Ngân sách {name}', { name }),
     'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.min(p, 100)), 'aria-valuetext': `${p}%, ${st.label}`,
-  }, h('span', { style: { width: `${Math.min(100, (spent / limit) * 100)}%` } }));
+  }, h('span', { style: { width: `${Math.min(100, (spent / limit) * 100)}%` } }),
+  mark !== null && h('i', { style: { left: `${mark * 100}%` } }));
+}
+
+/** Phần tháng đã qua tính tới hết hôm nay; null nếu không phải tháng này. */
+export function monthPassed(month, today) {
+  if (month !== today.slice(0, 7)) return null;
+  const [y, m] = month.split('-').map(Number);
+  return Number(today.slice(8)) / new Date(y, m, 0).getDate();
 }
 
 /** Tải blob về máy. */

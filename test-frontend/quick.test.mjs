@@ -4,7 +4,7 @@ import { defaultCategories } from '../public/js/core.js';
 import { readFileSync } from 'node:fs';
 import { describeBackup } from '../public/js/backup.js';
 import { calcMoney } from '../public/js/format.js';
-import { fallbackCategory, guessCategory } from '../public/js/guess.js';
+import { fallbackCategory, guessCategory, usualOrder } from '../public/js/guess.js';
 import { backupDue, byFrequency, isReturning, matchNotes, repeats } from '../public/js/history.js';
 import { parseQuick } from '../public/js/quickparse.js';
 import { settings } from '../public/js/settings.js';
@@ -171,8 +171,8 @@ test('đoán danh mục khi người dùng đã xoá bớt danh mục', () => {
 
 const tx = (date, category_id, note = '', amount = 1000, created_at = `${date}T05:00:00.000Z`) => ({ id: 1, type: 'expense', date, category_id, note, amount, created_at });
 
-test('xếp danh mục theo tần suất 30 ngày, giữ thứ tự cũ khi bằng nhau', () => {
-  const past = [tx('2026-12-20', 3), tx('2026-12-19', 3), tx('2026-12-18', 2), tx('2026-01-01', 1), tx('2026-01-01', 1), tx('2026-01-01', 1)];
+test('xếp danh mục theo tần suất 60 ngày, giữ thứ tự cũ khi bằng nhau', () => {
+  const past = [tx('2026-12-20', 3), tx('2026-10-28', 3), tx('2026-12-18', 2), tx('2026-10-20', 2), tx('2026-10-20', 2), tx('2026-01-01', 1), tx('2026-01-01', 1), tx('2026-01-01', 1)];
   assert.deepEqual(byFrequency(categories.slice(0, 4), past, today).map((c) => c.id), [3, 2, 1, 4]);
 });
 
@@ -210,4 +210,35 @@ test('quay lại sau 7 ngày và nhắc sao lưu', () => {
   assert.equal(backupDue(twenty, '2026-12-06T00:00:00Z', now), false);
   assert.equal(backupDue(twenty, '2026-12-01', now), true);
   assert.equal(backupDue([], null, now), false);
+});
+
+test('màn hình chào: các mẫu bấm sẵn được hiểu ngay, không hỏi lại', () => {
+  const rows = [
+    ['phở 45k', {}, 45000, 'Ăn uống'], ['đổ xăng 80k', {}, 80000, 'Đi lại'], ['lương 12tr', {}, 12e6, 'Lương'], ['cà phê 35k', {}, 35000, 'Ăn uống'],
+    ['coffee 35k', { lang: 'en' }, 35000, 'Ăn uống'], ['lunch 45k', { lang: 'en' }, 45000, 'Ăn uống'], ['gas 80k', { lang: 'en' }, 80000, 'Đi lại'], ['salary 12m', { lang: 'en' }, 12e6, 'Lương'],
+    ...['USD', 'EUR'].flatMap((currency) => [['coffee 4', 4, 'Ăn uống'], ['lunch 12', 12, 'Ăn uống'], ['gas 40', 40, 'Đi lại'], ['salary 3000', 3000, 'Lương']]
+      .map(([text, n, c]) => [text, { lang: 'en', currency }, n, c])),
+  ];
+  for (const [text, opts, amount, name] of rows) {
+    const p = parse(text, opts);
+    assert.deepEqual([p.amount, p.small, p.problem], [amount, false, ''], text);
+    assert.equal(guess(p.note, { lang: opts.lang }), name, text);
+  }
+});
+
+test('đoán danh mục cho biết khi nào lấy theo lần trước', () => {
+  const past = [{ type: 'expense', category_id: 1, note: 'Bún chả' }];
+  assert.equal(guessCategory('bún chả', { categories, past }).past, true);
+  assert.equal(guessCategory('cà phê', { categories, past }).past, undefined);
+});
+
+test('thứ tự danh mục: "Khác" đứng cuối, nhưng thứ tự người dùng tự sắp thì giữ', () => {
+  const spend = categories.filter((c) => c.type === 'expense').sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  const names = usualOrder(spend).map((c) => c.name);
+  assert.equal(names[0], 'Ăn uống');
+  assert.equal(names.at(-1), 'Khác');
+  const own = usualOrder([{ id: 90, name: 'Mèo', type: 'expense', icon: '🐱' }, ...spend]).map((c) => c.name);
+  assert.deepEqual(own.slice(-2), ['Mèo', 'Khác']);
+  const sorted = spend.map((c, i) => ({ ...c, sort_order: i }));
+  assert.deepEqual(usualOrder(sorted), sorted);
 });

@@ -1,16 +1,18 @@
 import { api } from '../api.js';
 import { h, icon } from '../dom.js';
-import { isMonth, money, percent, thisMonth } from '../format.js';
+import { about, addMonths, isMonth, money, monthName, percent, thisMonth, today } from '../format.js';
+import { usualOrder } from '../guess.js';
 import { t } from '../i18n.js';
 import { go } from '../nav.js';
 import { categoriesOf, category, changed, loadCategories } from '../store.js';
-import { budgetState, busy, button, confirmDialog, emoji, emptyState, errorBox, field, iconButton, moneyInput, monthPicker, openDialog, progress, showErrors, toast } from '../ui.js';
+import { budgetState, busy, button, confirmDialog, emoji, errorBox, field, moneyInput, monthPassed, monthPicker, openDialog, progress, showErrors, toast } from '../ui.js';
+import { ledgerPage } from './parts.js';
 
-async function edit(c, current) {
-  const limit = moneyInput(current);
+async function edit(c, current, suggest) {
+  const limit = moneyInput(current ?? suggest);
   const fields = { monthly_limit: field(t('Hạn mức mỗi tháng'), limit.input, { control: limit.control }) };
   const err = errorBox();
-  const save = h('button', { type: 'submit', class: 'btn primary' }, t('Lưu hạn mức'));
+  const save = h('button', { type: 'submit', class: 'btn primary save' }, t('Lưu hạn mức'));
   const ctl = openDialog({
     title: current ? t('Sửa hạn mức') : t('Đặt hạn mức'), cls: 'small',
     body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
@@ -29,7 +31,8 @@ async function edit(c, current) {
       }
     } }, h('p', { class: 'subject' }, emoji(c), h('b', {}, c.name)), fields.monthly_limit.el,
     h('p', { class: 'hint' }, t('Hạn mức này áp dụng cho mọi tháng.')), err,
-    h('div', { class: 'actions' }, button(t('Huỷ'), () => ctl.close()), save)),
+    current && h('div', { class: 'actions start' }, button([icon('trash'), t('Xoá hạn mức')], async () => { if (await remove(c)) ctl.close(); }, 'quiet danger-text')),
+    h('div', { class: 'actions sticky' }, save)),
   });
   limit.input.focus();
   limit.input.select();
@@ -42,34 +45,74 @@ async function remove(c) {
     confirmLabel: t('Xoá hạn mức'), action: () => api.deleteBudget(c.id),
   });
   if (done) { toast(t('Đã xoá hạn mức.')); changed(); }
+  return done;
+}
+
+/** Trung bình mỗi tháng của từng danh mục trong tối đa 3 tháng đã trọn; chỉ đếm tháng có ghi chép. */
+async function averages(signal) {
+  const months = await Promise.all([1, 2, 3].map((n) => api.summary(addMonths(thisMonth(), -n), signal).catch(() => null)));
+  // Dừng ở tháng trống đầu tiên: "3 tháng qua" phải là 3 tháng liền có ghi.
+  const end = months.findIndex((m) => !m?.expense);
+  const used = end < 0 ? months : months.slice(0, end);
+  const sums = new Map();
+  for (const m of used) for (const x of m.by_category) if (x.type === 'expense') sums.set(x.category_id, (sums.get(x.category_id) || 0) + x.total);
+  return { n: used.length, of: [...sums].map(([id, sum]) => [id, Math.round(sum / used.length)]).sort((a, b) => b[1] - a[1]) };
+}
+/** Hạn mức gợi ý: trung bình, làm tròn 2 chữ số có nghĩa. */
+const rounded = (n) => { const step = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1); return Math.round(n / step) * step; };
+
+function suggestions({ n, of }, taken) {
+  const list = of.filter(([id, avg]) => !taken.has(id) && avg > 0).slice(0, 3);
+  if (!n || !list.length) return null;
+  for (const [id] of list) taken.add(id); // đã mời ở đây thì không lặp lại trong danh sách bên dưới
+  return h('ul', { class: 'card budget-tips' }, list.map(([id, avg]) => {
+    const c = category(id);
+    const p = { amount: about(avg), n };
+    return h('li', {}, emoji(c), h('div', { class: 'grow' }, h('b', {}, c.name),
+      h('p', { class: 'hint' }, n === 1 ? t('Tháng trước khoảng {amount}', p) : t('{n} tháng qua khoảng {amount} mỗi tháng', p))),
+    button(t('Đặt {amount}', { amount: about(rounded(avg)) }), () => edit(c, undefined, rounded(avg)), '', { 'aria-label': `${c.name}: ${t('Đặt {amount}', { amount: about(rounded(avg)) })}` }));
+  }));
 }
 
 export async function budgets(params, signal) {
   const month = isMonth(params.thang) ? params.thang : thisMonth();
   const [, list] = await Promise.all([loadCategories(signal), api.budgets(month, signal)]);
-  const set = new Set(list.map((b) => b.category_id));
-  const free = categoriesOf('expense').filter((c) => !set.has(c.id));
+  const taken = new Set(list.map((b) => b.category_id));
   const total = list.reduce((a, b) => ({ limit: a.limit + b.monthly_limit, spent: a.spent + b.spent }), { limit: 0, spent: 0 });
   list.sort((a, b) => b.spent / b.monthly_limit - a.spent / a.monthly_limit);
+  const passed = monthPassed(month, today());
+  const [y, m] = month.split('-').map(Number);
+  const daysLeft = passed === null ? 0 : new Date(y, m, 0).getDate() - Number(today().slice(8)) + 1;
 
-  return h('div', {}, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Ngân sách')),
-    monthPicker(month, (m) => go('ngan-sach', { thang: m === thisMonth() ? '' : m }))),
+  const line = (b) => {
+    const c = category(b.category_id);
+    const st = budgetState(b.spent, b.monthly_limit);
+    const left = b.monthly_limit - b.spent;
+    return h('li', {}, h('button', { type: 'button', class: 'budget', id: `b-edit-${c.id}`, onclick: () => edit(c, b.monthly_limit) }, emoji(c),
+      h('span', { class: 'grow' },
+        h('span', { class: 'split' }, h('span', { class: 'name' }, c.name), h('strong', { class: `left ${st.key}` }, left < 0 ? t('Vượt {amount}', { amount: money(-left) }) : t('Còn {amount}', { amount: money(left) }))),
+        progress(c.name, b.spent, b.monthly_limit, passed),
+        h('span', { class: 'split hint' }, h('span', {}, t('{spent} trên {limit}', { spent: money(b.spent), limit: money(b.monthly_limit) })),
+          st.key !== 'ok' ? h('span', { class: `state ${st.key}` }, icon('warn'), `${st.label}, ${percent(Math.round((b.spent / b.monthly_limit) * 100) / 100)}`)
+            : daysLeft > 0 && h('span', {}, t('Khoảng {amount} mỗi ngày tới hết tháng', { amount: about(Math.floor(left / daysLeft)) })))),
+      h('span', { class: 'sr' }, t('Sửa hạn mức'))));
+  };
+  const tips = list.length < 3 ? suggestions(await averages(signal), taken) : null;
+  const free = usualOrder(categoriesOf('expense')).filter((c) => !taken.has(c.id) && !c.hidden);
+
+  return h('div', { class: 'narrow' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Ngân sách')),
+    monthPicker(month, (to) => go('ngan-sach', { thang: to === thisMonth() ? '' : to }))),
   list.length ? [
-    h('p', { class: 'lead' }, t('Đã chi {spent} trên tổng hạn mức {limit}.', { spent: money(total.spent), limit: money(total.limit) })),
-    h('ul', { class: 'card budget-list' }, list.map((b) => {
-      const c = category(b.category_id);
-      const st = budgetState(b.spent, b.monthly_limit);
-      const left = b.monthly_limit - b.spent;
-      return h('li', {}, emoji(c),
-        h('div', { class: 'grow' }, h('div', { class: 'split' }, h('h2', {}, c.name), h('span', { class: `state ${st.key}` }, st.key !== 'ok' && icon('warn'), st.label)),
-          progress(c.name, b.spent, b.monthly_limit),
-          h('div', { class: 'split hint' }, h('span', {}, t('{spent} trên {limit}', { spent: money(b.spent), limit: money(b.monthly_limit) }), ` (${percent(b.spent / b.monthly_limit)})`),
-            h('b', {}, left < 0 ? t('Vượt {amount}', { amount: money(-left) }) : t('Còn {amount}', { amount: money(left) })))),
-        h('div', { class: 'row-tools' }, iconButton('edit', t('Sửa hạn mức {name}', { name: c.name }), () => edit(c, b.monthly_limit), { id: `b-edit-${c.id}` }),
-          iconButton('trash', t('Xoá hạn mức {name}', { name: c.name }), () => remove(c))));
-    })),
-  ] : h('div', { class: 'card' }, emptyState(t('Chưa đặt hạn mức nào'), t('Chọn một danh mục bên dưới để bắt đầu. Thanh tiến độ sẽ cảnh báo khi bạn dùng tới 80%.'))),
-  free.length > 0 && h('section', { class: 'free' }, h('h2', {}, t('Chưa có hạn mức')),
-    h('div', { class: 'chips' }, free.map((c) => h('button', { type: 'button', class: 'btn', id: `b-edit-${c.id}`, onclick: () => edit(c) },
+    ledgerPage(t('Tổng hạn mức {month}', { month: monthName(month) }), [
+      { sign: '', label: t('Hạn mức'), value: total.limit },
+      { sign: '−', label: t('Đã chi'), value: total.spent },
+      { sign: '=', label: t('Còn'), value: total.limit - total.spent, note: total.spent > total.limit && t('Đã vượt tổng hạn mức') },
+    ]),
+    passed !== null && h('p', { class: 'hint mark-note' }, h('i', { 'aria-hidden': 'true' }), t('Vạch đứng là hôm nay: thanh chạy quá vạch nghĩa là đang chi nhanh hơn ngày.')),
+    h('ul', { class: 'card budget-list' }, list.map(line)),
+  ] : h('div', { class: 'section-lead' }, h('h2', {}, t('Đặt hạn mức cho một danh mục')), h('p', { class: 'hint' }, t('Sổ báo khi bạn dùng tới 80%.'))),
+  tips && [list.length > 0 && h('h2', { class: 'section-title' }, t('Gợi ý từ sổ của bạn')), tips],
+  free.length > 0 && h('section', { class: 'free' }, h('h2', { class: 'section-title' }, list.length || tips ? t('Danh mục khác') : t('Chọn danh mục')),
+    h('div', { class: 'chips' }, free.map((c) => h('button', { type: 'button', class: 'btn chip', id: `b-edit-${c.id}`, onclick: () => edit(c) },
       h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name), h('span', { class: 'sr' }, t('Đặt hạn mức')))))));
 }

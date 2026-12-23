@@ -11,11 +11,15 @@ export function writeSetting(key, value) {
 export const LANGS = { vi: 'Tiếng Việt', en: 'English' };
 export const CURRENCIES = ['VND', 'USD', 'EUR', 'GBP', 'JPY', 'KRW', 'CNY', 'TWD', 'THB', 'SGD', 'AUD', 'CAD'];
 
+/** Chưa chọn ngôn ngữ thì theo trình duyệt: có tiếng Việt trong danh sách là dùng tiếng Việt, không thì tiếng Anh. */
+export const pickLang = (saved, languages) =>
+  (Object.hasOwn(LANGS, saved ?? '') ? saved : !languages || languages.some((x) => /^vi\b/i.test(x)) ? 'vi' : 'en');
+
 const savedLang = readSetting('lang');
 const savedCurrency = readSetting('currency');
 const savedOrder = readSetting('catOrder');
 export const settings = {
-  lang: Object.hasOwn(LANGS, savedLang ?? '') ? savedLang : 'vi',
+  lang: pickLang(savedLang, globalThis.document && navigator.languages),
   currency: CURRENCIES.includes(savedCurrency) ? savedCurrency : 'VND',
   /** Thứ tự danh mục khi chọn: 'often' (hay dùng trước) hoặc 'fixed'. */
   catOrder: savedOrder === 'fixed' ? 'fixed' : 'often',

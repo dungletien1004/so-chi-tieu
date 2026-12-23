@@ -1,6 +1,6 @@
 import { ticks } from './charts-scale.js';
 import { h, s } from './dom.js';
-import { compact, money, percent } from './format.js';
+import { compact } from './format.js';
 import { t } from './i18n.js';
 
 /** Tooltip nằm trong khung biểu đồ; là vùng status để đọc được khi dùng phím mũi tên. */
@@ -39,9 +39,9 @@ export const dataTable = (caption, head, rows) =>
 
 /**
  * Biểu đồ cột. `panels`: [{ title?, height, series: ['expense', ...] }], xếp chồng và dùng chung trục ngang;
- * mỗi khung có thang riêng. `tick(i, band)` trả về [dòng 1, dòng 2?] hoặc null.
+ * mỗi khung có thang riêng. `tick(i, band)` trả về [dòng 1, dòng 2?] hoặc null; `faded(d, series)`: cột vẽ nhạt.
  */
-export function columnChart({ label, data, panels, tick, tipTitle, tipLines }) {
+export function columnChart({ label, data, panels, tick, faded, tipTitle, tipLines }) {
   const wrap = h('div', {
     class: 'chart', tabindex: '0', role: 'group', 'aria-roledescription': t('biểu đồ'),
     'aria-label': `${label}. ${t('Dùng phím mũi tên trái, phải để xem từng cột.')}`,
@@ -73,7 +73,7 @@ export function columnChart({ label, data, panels, tick, tipTitle, tipLines }) {
         const bh = Math.max(1.5, (d[k] / max) * p.height);
         const x = LEFT + band * (i + 0.5) - (n * bw + (n - 1) * 2) / 2 + j * (bw + 2);
         const r = Math.min(4, bw / 2, bh);
-        parts.push(s('path', { class: `col ${k}`,
+        parts.push(s('path', { class: `col ${k}${faded?.(d, k) ? ' faded' : ''}`,
           d: `M${x} ${base}v${-(bh - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${bh - r}z` }));
       }));
       y = base + (p === panels.at(-1) ? 0 : 14);
@@ -82,7 +82,9 @@ export function columnChart({ label, data, panels, tick, tipTitle, tipLines }) {
     data.forEach((_, i) => tick(i, band)?.forEach((line, j) => {
       if (!line) return;
       twoLines ||= j > 0;
-      parts.push(s('text', { x: LEFT + band * (i + 0.5), y: y + 18 + j * 15, class: 'tick mid' }, line));
+      // Nhãn dài dưới cột cuối ("đang ghi") canh theo mép phải để không bị cắt.
+      const edge = j > 0 && i === data.length - 1 && band < 56;
+      parts.push(s('text', { x: edge ? width : LEFT + band * (i + 0.5), y: y + 18 + j * 15, class: `tick ${edge ? 'end' : 'mid'}` }, line));
     }));
     const height = y + (twoLines ? 40 : 26);
     const cursor = s('rect', { class: 'cursor', y: 0, height: y, width: band, x: -999 });
@@ -120,57 +122,7 @@ export function columnChart({ label, data, panels, tick, tipTitle, tipLines }) {
   });
   new ResizeObserver(([entry]) => {
     const w = Math.floor(entry.contentRect.width);
-    if (w > 0 && w !== Number(svg?.getAttribute('width'))) draw(w);
+    if (w > 0 && w !== Number(svg?.getAttribute('width'))) requestAnimationFrame(() => draw(w));
   }).observe(wrap);
   return wrap;
-}
-
-/** Donut + chú giải dạng danh sách liên kết. items: [{ name, icon, color, total, href }]. */
-export function donut({ label, items, total, center }) {
-  const R = 80;
-  const C = 100;
-  const wrap = h('div', { class: 'donut' });
-  const tip = makeTip(wrap);
-  const pt = (a) => `${C + R * Math.sin(a)} ${C - R * Math.cos(a)}`;
-  const gap = 2 / R;
-  const rows = [];
-  let a0 = 0;
-  const arcs = items.map((it, i) => {
-    const a1 = a0 + (it.total / total) * Math.PI * 2;
-    const from = a0 + gap / 2;
-    const to = Math.max(from + 0.01, a1 - gap / 2);
-    a0 = a1;
-    const arc = s('path', { class: 'arc', d: items.length === 1
-      ? `M${C} ${C - R}A${R} ${R} 0 1 1 ${C} ${C + R}A${R} ${R} 0 1 1 ${C} ${C - R}`
-      : `M${pt(from)}A${R} ${R} 0 ${to - from > Math.PI ? 1 : 0} 1 ${pt(to)}` });
-    arc.style.stroke = it.color;
-    const show = (e) => {
-      const b = wrap.getBoundingClientRect();
-      lit(i);
-      tip.show(e.clientX - b.left, e.clientY - b.top, it.name, [[null, percent(it.total / total), money(it.total)]]);
-    };
-    arc.addEventListener('pointermove', show);
-    arc.addEventListener('pointerdown', show);
-    arc.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') lit(-1); });
-    return arc;
-  });
-  const svg = s('svg', { viewBox: '0 0 200 200', role: 'img', 'aria-label': label }, arcs,
-    s('text', { x: C, y: C - 8, class: 'donut-cap' }, center), s('text', { x: C, y: C + 16, class: 'donut-sum' }, compact(total)));
-  function lit(i) {
-    svg.classList.toggle('dim', i >= 0);
-    arcs.forEach((a, j) => a.classList.toggle('lit', j === i));
-    rows.forEach((r, j) => r.classList.toggle('lit', j === i));
-    if (i < 0) tip.hide();
-  }
-  wrap.prepend(svg);
-  charts.add({ wrap, clear: () => lit(-1) });
-  const legend = h('ul', { class: 'legend-list' }, items.map((it, i) => {
-    const li = h('li', { onpointerenter: () => lit(i), onpointerleave: () => lit(-1) },
-      h('a', { href: it.href }, h('span', { class: 'swatch', style: { background: it.color } }),
-        h('span', { class: 'grow' }, it.icon ? `${it.icon} ${it.name}` : it.name),
-        h('span', { class: 'share' }, percent(it.total / total)), h('span', { class: 'amt' }, money(it.total))));
-    rows.push(li);
-    return li;
-  }));
-  return h('div', { class: 'donut-row' }, wrap, legend);
 }

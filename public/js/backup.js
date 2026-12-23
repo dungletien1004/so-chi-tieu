@@ -67,7 +67,7 @@ export function backupButtons({ cls = '', ondone } = {}) {
 export function describeBackup(text) {
   let data;
   try { data = JSON.parse(text); } catch { return null; }
-  if (data?.version !== 1 || ![data.categories, data.transactions, data.budgets].every(Array.isArray)) return null;
+  if (![1, 2].includes(data?.version) || ![data.categories, data.transactions, data.budgets].every(Array.isArray)) return null;
   const dates = data.transactions.map((x) => x?.date).filter(isDate).sort();
   const made = new Date(data.exported_at);
   return {

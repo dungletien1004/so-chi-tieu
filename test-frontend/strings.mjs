@@ -20,6 +20,7 @@ export function sourceStrings() {
   }
   for (const m of readFileSync(PUBLIC + 'index.html', 'utf8').matchAll(/data-t>([^<]+)</g)) found.add(m[1]);
   found.add('Chính');
+  found.add('Sổ thu chi cá nhân: ghi nhanh, chạy offline, dữ liệu nằm trên máy của bạn.');
   for (const c of core.defaultCategories()) found.add(c.name);
   return [...found];
 }

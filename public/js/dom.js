@@ -19,15 +19,27 @@ function fill(el, props, children) {
 export const h = (tag, props, ...children) => fill(document.createElement(tag), props, children);
 export const s = (tag, props, ...children) => fill(document.createElementNS(SVG, tag), props, children);
 
+// Nét 2px, khung 24, đầu tròn. Emoji chỉ dành cho danh mục và ví.
 const ICONS = {
-  trash: 'M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6',
-  left: 'M12 5l-5 5 5 5',
-  right: 'M8 5l5 5-5 5',
-  copy: 'M7 7h9v9H7zM13 7V4H4v9h3',
-  edit: 'M4 16l.8-3.6L13 4.2 15.8 7l-8.2 8.2z',
-  close: 'M5 5l10 10M15 5L5 15',
-  ok: 'M4 10.6l4 4 8-9',
-  warn: 'M10 3l8 14H2zM10 8v4M10 14.4v.01',
+  trash: 'M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7',
+  left: 'M15 5l-7 7 7 7',
+  right: 'M9 5l7 7-7 7',
+  down: 'M6 9.5l6 6 6-6',
+  copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
+  close: 'M6 6l12 12M18 6L6 18',
+  ok: 'M5 12.5l5 5L20 7',
+  warn: 'M12 4l9.5 16h-19zM12 10v4.5M12 17.2v.01',
+  plus: 'M12 5v14M5 12h14',
+  filter: 'M4 6h16M7 12h10M10.5 18h3',
+  chart: 'M5 20v-8M12 20V5M19 20v-11',
+  list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  gauge: 'M4 17a8 8 0 1 1 16 0M12 17l4-5',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  tag: 'M4 12.5V4h8.5l8 8-8.5 8.5zM8.5 8.5h.01',
+  save: 'M12 4v10M7.5 10l4.5 4.5L16.5 10M5 19.5h14',
+  sliders: 'M4 7h7M17 7h3M4 17h3M13 17h7M14 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M10 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5',
+  phone: 'M7 3h10v18H7zM11 18h2',
+  user: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c1-5 4-6 8-6M15 16l5 5M20 16l-5 5',
 };
 export const icon = (name) =>
-  s('svg', { viewBox: '0 0 20 20', class: 'ico', 'aria-hidden': 'true' }, s('path', { d: ICONS[name] }));
+  s('svg', { viewBox: '0 0 24 24', class: 'ico', 'aria-hidden': 'true' }, s('path', { d: ICONS[name] }));

@@ -1,21 +1,10 @@
-// Dữ liệu mẫu: chỉ có ở chế độ trình duyệt (api.addSample).
+// Người từng bấm "Tạo dữ liệu mẫu" ở bản cũ có khoản mẫu nằm trong sổ thật; dải này để họ xoá đi.
+// Sổ mẫu mới (samplebook.js) là một sổ riêng, không cần dải này.
 import { api } from './api.js';
 import { h } from './dom.js';
 import { t } from './i18n.js';
 import { changed } from './store.js';
-import { busy, button, confirmDialog, toast } from './ui.js';
-
-export const sampleButton = () => {
-  if (!api.addSample) return null;
-  const b = button(t('Tạo dữ liệu mẫu'), async () => {
-    try {
-      await busy(b, t('Đang tạo…'), api.addSample);
-      toast(t('Đã tạo dữ liệu mẫu.'));
-      changed();
-    } catch (e) { toast(e.message, 'bad'); }
-  });
-  return b;
-};
+import { button, confirmDialog, toast } from './ui.js';
 
 export async function sampleBanner() {
   if (!(await api.hasSample?.())) return null;
