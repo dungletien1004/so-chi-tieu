@@ -1,6 +1,6 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = 'a2715a86f5ea';
+const VERSION = 'ae79f47ebd3c';
 const SHELL = [
   './',
   './css/app.css',
@@ -33,6 +33,7 @@ const SHELL = [
   './js/main.js',
   './js/memstore.js',
   './js/menu.js',
+  './js/migrate.js',
   './js/nav.js',
   './js/notices.js',
   './js/persist.js',
@@ -41,7 +42,23 @@ const SHELL = [
   './js/quickparse.js',
   './js/sample.js',
   './js/samplebook.js',
+  './js/schedule.js',
   './js/settings.js',
+  './js/statement/csv.js',
+  './js/statement/describe.js',
+  './js/statement/detect.js',
+  './js/statement/errors.js',
+  './js/statement/header.js',
+  './js/statement/html.js',
+  './js/statement/index.js',
+  './js/statement/message.js',
+  './js/statement/reconcile.js',
+  './js/statement/table.js',
+  './js/statement/text.js',
+  './js/statement/values.js',
+  './js/statement/xlsx.js',
+  './js/statement/xml.js',
+  './js/statement/zip.js',
   './js/store.js',
   './js/text.js',
   './js/txform.js',

@@ -3,7 +3,7 @@ import { h, icon } from '../dom.js';
 import { addMonths, isDate, money, monthOption, monthRange, num, shortDate, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { href } from '../nav.js';
-import { categoriesOf, category, loadCategories } from '../store.js';
+import { categoriesOf, category, loadCategories, walletsFor } from '../store.js';
 import { openTxForm } from '../txform.js';
 import { button, emptyState, errorState, field, openDialog } from '../ui.js';
 import { dayGroups, spentIn } from './rows.js';
@@ -143,6 +143,7 @@ export async function transactions(params, signal) {
     try {
       const { page, ...filter } = f;
       const res = await api.transactions({ ...filter, limit: PAGE, offset: (page - 1) * PAGE }, mine.signal);
+      await walletsFor(res.items);
       if (mine.signal.aborted) return;
       const pages = Math.max(1, Math.ceil(res.total / PAGE));
       if (page > pages) { f.page = pages; remember(); await load(quietErrors); return; }

@@ -134,7 +134,7 @@ nav#nav { flex: 1; display: flex; flex-direction: column; gap: .125rem; }
 main { padding: 1.25rem 2rem 4rem; min-width: 0; }
 #view > .narrow { max-width: 44rem; }
 .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; margin-bottom: 1rem; min-height: 2.75rem; }
-body[data-screen='start'] .add, body[data-screen='start'] #nav { visibility: hidden; }
+body:is([data-screen='start'], [data-screen='error']) :is(.add, #nav) { visibility: hidden; }
 
 /* ---------- Nút và ô nhập ---------- */
 .btn {

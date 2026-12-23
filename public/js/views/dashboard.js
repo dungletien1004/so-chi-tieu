@@ -8,7 +8,7 @@ import { insights } from '../insights.js';
 import { go, href } from '../nav.js';
 import { notice } from '../notices.js';
 import { sampleBanner } from '../sample.js';
-import { allCategories, category, loadCategories, recent as recentEntries } from '../store.js';
+import { allCategories, category, loadCategories, recent as recentEntries, walletsFor } from '../store.js';
 import { openTxForm } from '../txform.js';
 import { budgetState, button, cardError, emptyState, monthPassed, monthPicker, progress } from '../ui.js';
 import { calendar, card, insightLine, monthLedger, ranking } from './parts.js';
@@ -81,6 +81,7 @@ export async function dashboard(params, signal) {
     part(api.budgets(month, signal)), part(api.transactions({ ...range, limit: RECENT }, signal)), part(sampleBanner()),
     ...(current ? [spending(shiftDate(now, -13), now, signal), spending(range.from, now, signal), spending(`${before}-01`, sameDay, signal)] : []),
   ]);
+  await walletsFor(latest?.items ?? []);
   const retry = () => window.dispatchEvent(new Event('data-changed'));
   const orError = (value, render) => (value ? render(value) : cardError(retry));
 

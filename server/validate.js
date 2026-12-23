@@ -5,6 +5,7 @@ import { isDate, isMonth, currentMonth } from './dates.js';
 export const MAX_AMOUNT = 1_000_000_000_000;
 export const MAX_NAME = 50;
 export const MAX_NOTE = 500;
+export const MAX_IMPORT_KEY = 300;
 
 const TYPES = new Set(['income', 'expense']);
 const RECURRING_TYPES = ['income', 'expense', 'transfer'];
@@ -163,9 +164,22 @@ function checkLinks(input, { findCategory, hasWallet, walletId }, value, fields)
   }
 }
 
+/** Khoá đã cắt khoảng trắng, null nếu trống, undefined nếu không hợp lệ. */
+export function parseImportKey(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim();
+  return key.length > MAX_IMPORT_KEY ? undefined : key || null;
+}
+
+export const IMPORT_KEY_ERROR = `Khoá chống trùng phải là chuỗi tối đa ${MAX_IMPORT_KEY} ký tự.`;
+
+/** `refs.importKey`: khoá dùng khi không gửi import_key (giao dịch đang sửa). */
 export function checkTransaction(input, refs, types = ENTRY_TYPES) {
   const { value, fields } = checkTransactionBase(input, types);
   checkLinks(input, refs, value, fields);
+  value.import_key = input.import_key === undefined ? refs.importKey ?? null : parseImportKey(input.import_key);
+  if (value.import_key === undefined) fields.import_key = IMPORT_KEY_ERROR;
   return { value, fields };
 }
 

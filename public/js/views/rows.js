@@ -2,36 +2,28 @@ import { h } from '../dom.js';
 import { stroke } from '../feedback.js';
 import { dateText, dayLabel, money } from '../format.js';
 import { t } from '../i18n.js';
-import { category } from '../store.js';
+import { face, isEntry, walletPath } from '../store.js';
 import { duplicateTransaction, openTxForm, removeTransaction } from '../txform.js';
 import { emoji, iconButton } from '../ui.js';
 
-const isEntry = (tx) => tx.type === 'income' || tx.type === 'expense';
-
-/** Chuyển khoản và điều chỉnh số dư không phải thu hay chi: chữ nhạt, không dấu, chưa có form sửa riêng. */
-function plainRow(tx) {
-  const move = tx.type === 'transfer';
-  return h('li', { class: 'tx' }, h('div', { class: 'tx-main' },
-    h('span', { class: 'emoji', 'aria-hidden': 'true' }, move ? '🔁' : '⚖️'),
-    h('span', { class: 'tx-text' }, h('span', { class: 'tx-title' }, tx.note || (move ? t('Chuyển khoản') : t('Điều chỉnh số dư'))),
-      tx.note && h('span', { class: 'tx-note' }, move ? t('Chuyển khoản') : t('Điều chỉnh số dư'))),
-    h('span', { class: 'tx-amount plain' }, money(tx.amount))));
-}
-
 function row(tx, tools) {
-  if (!isEntry(tx)) return plainRow(tx);
-  const c = category(tx.category_id);
-  const sign = tx.type === 'income' ? '+' : '−';
+  const c = face(tx);
+  const entry = isEntry(tx);
+  // Chuyển khoản và điều chỉnh số dư không phải thu hay chi: chữ nhạt, không dấu, kèm tên ví.
+  const sign = { income: '+', expense: '−' }[tx.type] ?? '';
+  const path = entry ? '' : walletPath(tx);
+  // Ghi chú đã chiếm chỗ dòng chính thì dòng phụ của chuyển khoản dành cho "ví đi → ví đến"; điện thoại không đủ chỗ cho cả hai.
+  const sub = !tx.note ? path && c.name : tx.type === 'transfer' ? path || c.name : [c.name, path].filter(Boolean).join(', ');
   const what = { name: tx.note || c.name, amount: money(tx.amount), date: dateText(tx.date) };
   const mark = stroke(tx.id);
   return h('li', { class: mark ? 'tx fresh' : 'tx' }, mark,
     h('button', { type: 'button', class: 'tx-main', id: `tx-${tx.id}`, onclick: () => openTxForm(tx) },
       emoji(c),
-      h('span', { class: 'tx-text' }, h('span', { class: 'tx-title' }, tx.note || c.name), tx.note && h('span', { class: 'tx-note' }, c.name)),
-      h('span', { class: `tx-amount ${tx.type}` }, sign + money(tx.amount)),
-      h('span', { class: 'sr' }, t('Sửa'))),
+      h('span', { class: 'tx-text' }, h('span', { class: 'tx-title' }, tx.note || path || c.name), sub && h('span', { class: 'tx-note' }, sub)),
+      h('span', { class: `tx-amount ${entry ? tx.type : 'plain'}` }, sign + money(tx.amount)),
+      h('span', { class: 'sr' }, entry ? t('Sửa') : t('Xem'))),
     tools && h('div', { class: 'tx-tools' },
-      iconButton('copy', t('Nhân bản {name}, {amount}, {date}', what), () => duplicateTransaction(tx), { id: `copy-${tx.id}` }),
+      entry && iconButton('copy', t('Nhân bản {name}, {amount}, {date}', what), () => duplicateTransaction(tx), { id: `copy-${tx.id}` }),
       iconButton('trash', t('Xoá {name}, {amount}, {date}', what), () => removeTransaction(tx), { id: `del-${tx.id}` })));
 }
 

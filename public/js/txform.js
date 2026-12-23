@@ -8,8 +8,8 @@ import { byFrequency, matchNotes, repeats } from './history.js';
 import { t } from './i18n.js';
 import { guessFor } from './quick.js';
 import { settings } from './settings.js';
-import { addEntry, categoriesOf, category, changed, ensureCategories, hasTrash, putBack, recent } from './store.js';
-import { busy, button, confirmDialog, emoji, errorBox, errorText, field, group, moneyInput, openDialog, showErrors, toast, uid } from './ui.js';
+import { addEntry, category, changed, ensureCategories, ensureWallets, face, isEntry, pickable, recent, walletPath } from './store.js';
+import { busy, button, emoji, errorBox, errorText, field, group, moneyInput, openDialog, showErrors, toast, uid } from './ui.js';
 
 const typeName = (type) => (type === 'income' ? t('Thu') : t('Chi'));
 const SHOWN = 8; // số ô trong lưới danh mục, kể cả ô "Xem hết"
@@ -22,20 +22,11 @@ export function typeSwitch(value, onchange) {
       h('span', {}, typeName(v)))));
 }
 
-/** Xoá rồi mời hoàn tác trong 8 giây. Chưa có thùng rác thì hỏi lại trước. */
+/** Xoá vào thùng rác rồi mời hoàn tác, nên không hỏi lại trước. Hoàn tác là khôi phục đúng bản ghi cũ, giữ nguyên mã. */
 export async function removeTransaction(tx) {
-  const c = category(tx.category_id);
-  const drop = () => api.deleteTransaction(tx.id);
-  try {
-    if (hasTrash()) await drop();
-    else if (!(await confirmDialog({
-      title: t('Xoá giao dịch này?'),
-      message: h('p', {}, `${c.icon} ${c.name}, ${money(tx.amount)}, ${dateText(tx.date)}`, tx.note && h('br'), tx.note),
-      confirmLabel: t('Xoá giao dịch'), action: drop,
-    }))) return false;
-  } catch (e) { toast(errorText(e), 'bad'); return false; }
+  try { await api.deleteTransaction(tx.id); } catch (e) { toast(errorText(e), 'bad'); return false; }
   toast(t('Đã xoá giao dịch.'), 'ok', [button(t('Hoàn tác'), async () => {
-    try { await putBack(tx); changed(); } catch (e) { toast(errorText(e), 'bad'); }
+    try { await api.restoreTransaction(tx.id); changed(); } catch (e) { toast(errorText(e), 'bad'); }
   })], 8000);
   changed();
   return true;
@@ -43,6 +34,19 @@ export async function removeTransaction(tx) {
 
 /** Mở form ghi khoản mới giống `tx` nhưng ghi cho hôm nay. */
 export const duplicateTransaction = (tx) => openTxForm(null, { like: tx });
+
+/** Chuyển khoản và điều chỉnh số dư chưa có form riêng: cho xem đủ thông tin và xoá được. */
+async function showPlain(tx) {
+  await ensureWallets().catch(() => null);
+  const line = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
+  const ctl = openDialog({
+    title: face(tx).name, cls: 'small', light: true,
+    body: h('div', { class: 'dialog-body' },
+      h('dl', { class: 'facts' }, line(t('Số tiền'), money(tx.amount)), line(t('Ví', { n: tx.to_wallet_id ? 2 : 1 }), walletPath(tx)), line(t('Ngày'), dateText(tx.date)), line(t('Ghi chú'), tx.note)),
+      h('p', { class: 'hint' }, t('Chưa sửa được khoản này ở đây.')),
+      h('div', { class: 'actions start' }, button([icon('trash'), t('Xoá')], async () => { if (await removeTransaction(tx)) ctl.close(); }, 'quiet danger-text'))),
+  });
+}
 
 /** Ô ngày: chữ của app nằm trên, ô ngày của trình duyệt nằm trong suốt bên dưới vì nó viết ngày theo ngôn ngữ của máy. */
 function dateField(value, onchange) {
@@ -65,10 +69,14 @@ let opening = false;
 /** Mở form sửa (`tx`) hoặc ghi khoản mới. `type`: chọn sẵn thu/chi. `like`: điền sẵn theo một khoản cũ. */
 export async function openTxForm(tx = null, { type: startType, like = null } = {}) {
   if (opening || !api || document.querySelector('dialog[open]')) return;
+  const other = [tx, like].find((x) => x && !isEntry(x));
+  if (other) { showPlain(other); return; }
   opening = true;
   let past;
+  let wallet_id; // khoản nhân bản vẫn thuộc ví cũ, trừ khi ví đó đã lưu trữ; bỏ trống thì vào ví mặc định
   try {
     [past] = await Promise.all([recent(), ensureCategories()]);
+    if (like?.wallet_id) wallet_id = (await ensureWallets()).find((w) => w.id === like.wallet_id && !w.archived)?.id;
   } catch (e) { toast(e.message, 'bad'); return; } finally { opening = false; }
 
   const from = tx || like;
@@ -88,18 +96,17 @@ export async function openTxForm(tx = null, { type: startType, like = null } = {
   const why = h('span', { class: 'hint', role: 'status' });
   const radio = uid('cat');
   let all = false;
-  const ordered = { expense: usualOrder(categoriesOf('expense')), income: usualOrder(categoriesOf('income')) };
+  const ordered = { expense: usualOrder(pickable('expense')), income: usualOrder(pickable('income')) };
   if (settings.catOrder === 'often') for (const k of Object.keys(ordered)) ordered[k] = byFrequency(ordered[k], past, today());
-  // Danh mục đã ẩn thì không mời chọn, trừ khi khoản đang sửa dùng chính nó.
-  for (const k of Object.keys(ordered)) ordered[k] = ordered[k].filter((c) => !c.hidden || c.id === chosen[k]);
   function fillGrid() {
-    const list = ordered[type];
+    const mine = chosen[type] && category(chosen[type]);
+    // Khoản cũ có thể thuộc danh mục đã ẩn: vẫn hiện để biết đang chọn gì.
+    const list = !mine || ordered[type].includes(mine) ? ordered[type] : [...ordered[type], mine];
     if (!list.length) {
       grid.replaceChildren(h('p', { class: 'hint' }, t('Chưa có danh mục loại này.'), ' ', h('a', { href: '#/danh-muc' }, t('Thêm danh mục'))));
       return;
     }
     const shown = all || list.length <= SHOWN ? list : list.slice(0, SHOWN - 1);
-    const mine = list.find((c) => c.id === chosen[type]);
     if (mine && !shown.includes(mine)) shown[shown.length - 1] = mine;
     grid.replaceChildren(...shown.map((c) => h('label', { class: 'cat' },
       h('input', { type: 'radio', name: radio, value: String(c.id), checked: chosen[type] === c.id,
@@ -193,7 +200,7 @@ export async function openTxForm(tx = null, { type: startType, like = null } = {
     if (!id && ordered[type].length) errors.category_id = t('Chọn một danh mục.');
     if (!isDate(date.input.value)) errors.date = t('Chọn ngày hợp lệ.');
     if (!showErrors(fields, err, errors)) return;
-    const body = { date: date.input.value, type, amount: a.value, category_id: id, note: note.value.trim() };
+    const body = { date: date.input.value, type, amount: a.value, category_id: id, note: note.value.trim(), wallet_id };
     sending = true;
     ctl.lock(true);
     try {

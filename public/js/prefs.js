@@ -1,6 +1,6 @@
 // Đổi ngôn ngữ, tiền tệ, màu giao diện và nút cài ứng dụng.
 import { api } from './api.js';
-import { defaultCategories } from './core.js';
+import { defaultCategories, defaultWallet } from './core.js';
 import { t, translateStatic } from './i18n.js';
 import { paintNav } from './menu.js';
 import { LANGS, setSetting, settings } from './settings.js';
@@ -17,27 +17,29 @@ export function paintShell() {
   lang.lang = otherLang();
 }
 
-/** Tên các danh mục mặc định viết bằng ngôn ngữ `lang`. */
+/** Danh mục và ví mặc định viết bằng ngôn ngữ `lang`. */
 function namesIn(lang) {
   const keep = settings.lang;
   settings.lang = lang;
-  try { return defaultCategories(); } finally { settings.lang = keep; }
+  try { return { list: defaultCategories(), purse: defaultWallet().name }; } finally { settings.lang = keep; }
 }
 /**
- * Sổ chưa ghi gì mà danh mục mặc định còn mang tên ở ngôn ngữ kia thì đổi tên theo ngôn ngữ đang dùng.
- * Danh mục người dùng tự đặt không khớp tên mặc định nên không bị đụng tới.
+ * Sổ chưa ghi gì mà danh mục mặc định còn mang tên ở ngôn ngữ kia thì đổi tên theo ngôn ngữ đang dùng, cả ví mặc định.
+ * Mục người dùng tự đặt không khớp tên mặc định nên không bị đụng tới.
  */
 export async function localizeDefaults() {
   const [from, to] = [namesIn(otherLang()), namesIn(settings.lang)];
   const list = await loadCategories();
   let renamed = false;
   for (const c of list) {
-    const i = from.findIndex((d) => d.name === c.name && d.type === c.type && d.icon === c.icon);
-    if (i < 0 || to[i].name === c.name || list.some((x) => x.type === c.type && x.name === to[i].name)) continue;
-    await api.updateCategory(c.id, { name: to[i].name, color: c.color, icon: c.icon });
+    const i = from.list.findIndex((d) => d.name === c.name && d.type === c.type && d.icon === c.icon);
+    if (i < 0 || to.list[i].name === c.name || list.some((x) => x.type === c.type && x.name === to.list[i].name)) continue;
+    await api.updateCategory(c.id, { name: to.list[i].name, color: c.color, icon: c.icon });
     renamed = true;
   }
   if (renamed) await loadCategories();
+  const purses = await api.wallets();
+  if (purses.length === 1 && purses[0].name === from.purse && from.purse !== to.purse) await api.updateWallet(purses[0].id, { ...purses[0], name: to.purse });
 }
 
 export function applySettings({ lang, currency, theme, catOrder }) {

@@ -62,7 +62,7 @@ budgets(category_id INTEGER PK FK, monthly_limit INTEGER > 0)   -- hạn mức �
 
 - Tiền tố `/api`. JSON UTF-8 cả request và response.
 - Lỗi: status 4xx/5xx với body `{ "error": { "code": "VALIDATION|NOT_FOUND|CONFLICT|INTERNAL", "message": "thông báo tiếng Việt", "fields": { "amount": "..." } } }` (`fields` chỉ có khi VALIDATION).
-- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import` và `/api/restore` là 32 MB (vượt -> 413).
+- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import`, `/api/restore`, `/api/transactions/import` và `/api/transactions/import/check` là 32 MB (vượt -> 413). Chỉ server có giới hạn này; chế độ trình duyệt không giới hạn kích thước.
 - Đối tượng Category: `{ id, name, type, color, icon }`.
 - Đối tượng Transaction: `{ id, date, type, amount, category_id, note, created_at }`.
 
@@ -134,13 +134,14 @@ wallets(id, uid, name UNIQUE ≤50, type 'cash'|'bank'|'ewallet'|'card'|'other',
         include_in_total 0|1, updated_at)
 categories  + uid, sort_order INTEGER, hidden 0|1, updated_at
 transactions + uid, updated_at, wallet_id FK NOT NULL, to_wallet_id FK NULL, deleted_at ISO NULL,
-               pending 0|1, recurring_id NULL, occurrence_date NULL
+               pending 0|1, recurring_id NULL, occurrence_date NULL, import_key NULL (≤300 ký tự)
              type: 'income'|'expense'|'transfer'|'adjustment'
 recurring(id, uid, type 'income'|'expense'|'transfer', amount > 0, category_id NULL, wallet_id, to_wallet_id NULL,
           note, freq 'daily'|'weekly'|'monthly'|'yearly', interval INTEGER 1..365, start_date,
           end_date NULL, max_count NULL (1..1000), mode 'auto'|'confirm', active 0|1,
           last_generated DATE NULL, generated_count INTEGER, updated_at)
 budget_total(monthly_limit INTEGER > 0)   -- tối đa một dòng
+import_keys(key PK, created_at ISO)       -- mọi khoá sao kê từng nhập, còn lại cả khi giao dịch đã bị xoá
 ```
 
 Quy tắc theo loại giao dịch:
@@ -155,7 +156,7 @@ Số dư ví = `initial_balance` + thu − chi + chuyển đến − chuyển đ
 
 Giao dịch đã xoá (trong thùng rác) và giao dịch `pending` bị loại khỏi **mọi** danh sách, tổng, số dư, ngân sách, báo cáo, CSV — trừ các endpoint dành riêng cho chúng.
 
-Đối tượng Transaction v2: `{ id, uid, date, type, amount, category_id, wallet_id, to_wallet_id, note, pending, recurring_id, occurrence_date, created_at, updated_at }` (thêm `deleted_at` khi trả từ thùng rác).
+Đối tượng Transaction v2: `{ id, uid, date, type, amount, category_id, wallet_id, to_wallet_id, note, pending, recurring_id, occurrence_date, import_key, created_at, updated_at }` (thêm `deleted_at` khi trả từ thùng rác).
 Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at }`. `GET /api/categories` sắp theo type, sort_order, name. Danh mục `hidden` vẫn được trả về (giao diện tự ẩn khỏi lưới chọn).
 
 ## Endpoint mới / thay đổi
@@ -177,11 +178,21 @@ Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at
 - `POST /api/transactions/:id/confirm` body tuỳ chọn `{ amount?, date? }` -> Transaction với `pending: false`. 409 nếu không pending.
 - `GET /api/transactions/pending` -> `Transaction[]` theo date tăng dần.
 
+### Nhập từ sao kê ngân hàng
+Người dùng thường nhập các kỳ sao kê chồng nhau. Mỗi giao dịch đọc từ sao kê có một khoá chống trùng (`key` do `public/js/statement/` tạo), gửi lên thành `import_key`. Khoá đã từng nhập thì không nhập lại, **kể cả khi người dùng đã xoá giao dịch đó**, trừ khi họ chủ động chọn nhập lại (`force`).
+
+| Method | Path | Ghi chú |
+|---|---|---|
+| POST | `/api/transactions/import/check` | body `{ keys: string[] (1..5000) }` -> `{ existing: string[], deleted: string[] }`. `existing`: các khoá đã từng nhập, giữ thứ tự đầu vào. `deleted`: phần của `existing` không còn giao dịch chưa xoá nào mang nó, để giao diện báo "N khoản bạn đã xoá trước đây" và mời nhập lại |
+| POST | `/api/transactions/import` | body `{ items: [...] (1..5000), force?: boolean = false }`, mỗi item như body POST giao dịch, `import_key` bắt buộc -> 200 `{ imported, skipped }`. Nguyên tử: một item sai thì 400 và không ghi gì |
+
+`POST/PUT /api/transactions` cũng nhận `import_key?`.
+
 ### Thùng rác
 | Method | Path | Ghi chú |
 |---|---|---|
 | GET | `/api/trash` | `{ items: Transaction[] (có deleted_at), total }` mới xoá trước |
-| POST | `/api/trash/:id/restore` | -> Transaction. 404 nếu không nằm trong thùng rác |
+| POST | `/api/trash/:id/restore` | -> Transaction. 404 nếu không nằm trong thùng rác; 409 nếu `import_key` của nó đang gắn với một giao dịch chưa xoá |
 | DELETE | `/api/trash/:id` | xoá hẳn, 204 |
 | DELETE | `/api/trash` | xoá hẳn tất cả, 204 |
 
@@ -219,7 +230,7 @@ Quy tắc lịch (phải giống nhau từng ngày ở hai adapter):
 ### CSV & sao lưu (thay đổi)
 - Export cột: `date,type,category,amount,note,wallet,to_wallet`. Transfer/adjustment để trống `category`; adjustment có `amount` có dấu.
 - Import nhận cả header 5 cột cũ (ví mặc định). Tên ví chưa có thì tự tạo (type `other`, icon 👛, màu `#64748b`, số dư ban đầu 0).
-- Backup `version: 2`: `{ version: 2, exported_at, wallets, categories, transactions (kể cả thùng rác và pending, đủ mọi trường), budgets, budget_total: number|null, recurring }`.
+- Backup `version: 2`: `{ version: 2, exported_at, wallets, categories, transactions (kể cả thùng rác và pending, đủ mọi trường), budgets, budget_total: number|null, recurring, import_keys: [{ key, created_at }] }`.
 - Restore nhận `version` 1 hoặc 2. Bản 1: tạo ví mặc định, gán mọi giao dịch vào đó, sinh `uid`. Trả `{ wallets, categories, transactions, budgets, recurring }` (số lượng).
 
 ## Ghi chú diễn giải v2
@@ -235,8 +246,9 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
   - `end_date: null`, `max_count: null` xoá giới hạn.
   - `note` không gửi hoặc `null` thì thành `''`.
 - Ví mặc định = ví `archived = false` có `sort_order` nhỏ nhất, bằng nhau thì id nhỏ nhất. Dùng khi POST không gửi `wallet_id` hoặc gửi `null`.
-- Body rỗng chỉ dùng được ở `POST /transactions/:id/confirm` và `POST /trash/:id/restore`. Endpoint khác cần body mà nhận body rỗng, không phải JSON, hoặc không phải đối tượng: 400 `VALIDATION` với `fields` rỗng.
+- Body rỗng chỉ dùng được ở `POST /transactions/:id/confirm` (JSON `null` cũng được coi là rỗng) và `POST /trash/:id/restore`. Endpoint khác cần body mà nhận body rỗng, không phải JSON, hoặc không phải đối tượng: 400 `VALIDATION` với `fields` rỗng.
 - `updated_at` đổi ở mọi lần ghi, gồm xoá mềm, khôi phục, gộp, xác nhận, và khi `run` cập nhật quy tắc. Riêng hai endpoint `order` chỉ ghi những dòng thực sự đổi `sort_order`.
+- Mã hợp lệ: số nguyên từ 1 đến 99.999.999.999.999. Vượt giới hạn trong body hoặc file backup là lỗi ở trường đó; trong backup, `sort_order` và `generated_count` cũng có cùng giới hạn trên.
 - Mã tự cấp luôn lớn hơn mọi mã từng có trong bảng đó, kể cả mã đã xoá và mã có trước khi restore.
 - PUT/DELETE theo id: 404 → lỗi trường → 409.
 
@@ -255,7 +267,7 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - DELETE: 404 → 409 nếu không còn ví **đang hoạt động** nào khác (còn ví đã lưu trữ cũng không tính) → 409 nếu còn giao dịch chưa xoá, gồm cả pending, dùng ví làm ví đi hoặc ví đến → 409 nếu có quy tắc định kỳ dùng ví.
 - Ghi giao dịch vào ví đã lưu trữ vẫn được khi gửi rõ `wallet_id`; giao diện tự ẩn ví đó khỏi danh sách chọn.
 - `PUT /wallets/order`: `ids` phải gồm đúng mọi ví, kể cả ví lưu trữ, mỗi mã một lần, nếu không (`ids`). `sort_order` mới = vị trí từ 0.
-- Ví mặc định được tạo sẵn: `Tiền mặt`, `cash`, 💵, `#22c55e`, `initial_balance` 0, `sort_order` 0, `include_in_total` true.
+- Ví mặc định được tạo sẵn: `Tiền mặt`, `cash`, 💵, `#22c55e`, `initial_balance` 0, `sort_order` 0, `include_in_total` true. Ở chế độ trình duyệt, tên theo ngôn ngữ giao diện lúc tạo (tiếng Anh: `Cash`), giống các danh mục mặc định; áp dụng cho sổ mới, nâng cấp từ bản 1 và restore bản 1.
 
 ### Danh mục
 - Kho dữ liệu mới: `sort_order` theo vị trí trong danh sách mặc định ở đầu tài liệu, đếm riêng từng type (chi 0–8, thu 0–3).
@@ -280,15 +292,34 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
   - Bước 3: (`category_id`) có giao dịch khác type với danh mục, gồm mọi `transfer`/`adjustment`; (`wallet_id`) có chuyển khoản mà ví đến chính là ví mới.
   - `set_wallet` chỉ đổi ví đi. Khoản pending được phép; `delete` xoá hẳn khoản pending và xoá mềm khoản khác.
 
+### Khoá chống trùng và nhập theo lô
+- `import_key` được cắt khoảng trắng hai đầu; chuỗi rỗng coi như null. Không phải chuỗi, hoặc dài hơn 300 ký tự (`String.length` sau khi cắt): (`import_key`). So khớp chính xác từng ký tự, phân biệt hoa thường, không chuẩn hoá Unicode.
+- PUT không gửi `import_key` thì giữ khoá cũ; gửi `null` hoặc `''` thì xoá khoá khỏi giao dịch, nhưng khoá đó vẫn được ghi nhớ.
+- **Ghi nhớ khoá:** mọi khoá khác null đi qua `POST /transactions`, `PUT /transactions/:id` hoặc `POST /transactions/import` đều vào `import_keys` nếu chưa có (`created_at` = lúc ghi nhớ lần đầu). Chỉ restore mới thay danh sách này. Xoá mềm, xoá hẳn, làm trống thùng rác, xoá ví hay danh mục đều không đụng tới nó.
+- `POST`/`PUT` một giao dịch lẻ **không** từ chối khoá đã có, và nhiều giao dịch được mang cùng khoá. Muốn nhập lại cả lô đã xoá thì dùng `import` với `force`.
+- `import/check`:
+  - (`keys`) khi không phải mảng 1..5000, hoặc có phần tử không phải chuỗi 1..300 ký tự sau khi cắt.
+  - Cả `existing` và `deleted` trả nguyên chuỗi client gửi (chưa cắt), theo thứ tự đầu vào; khoá lặp trong đầu vào thì cũng lặp trong kết quả. Không ghi gì.
+  - "Giao dịch chưa xoá" = `deleted_at` null, gồm cả khoản pending. Giao dịch nằm trong thùng rác tính là đã xoá.
+- `import`:
+  - (`items`) khi không phải mảng 1..5000 và (`force`) khi sai kiểu, gom chung → lỗi từng item, gom chung. `force` theo quy tắc cờ chung: nhận cả `1`/`0`, `null` là lỗi.
+  - Khoá lỗi dạng `items[3].amount`; item không phải đối tượng là `items[3]`. Chỉ báo 20 lỗi đầu theo thứ tự item. Mọi item đều được kiểm tra, kể cả item sẽ bị bỏ qua vì trùng khoá.
+  - Thiếu khoá, hoặc khoá rỗng: (`items[i].import_key`).
+  - `force: true`: chỉ bỏ qua item có khoá đang gắn với một giao dịch chưa xoá, hoặc trùng khoá với item đứng trước trong lô. Khoá chỉ còn trong `import_keys` (giao dịch đã xoá mềm hay xoá hẳn) thì được nhập lại, thành giao dịch mới. Bản cũ trong thùng rác giữ nguyên, nhưng không khôi phục được (409) chừng nào bản nhập lại chưa bị xoá.
+  - Không `force`: item có khoá đã ghi nhớ, hoặc trùng khoá với item đứng trước trong lô, tính vào `skipped`; dòng đứng trước thắng. `imported + skipped` = số item.
+  - Giao dịch được tạo theo thứ tự item, `pending` luôn false, `recurring_id` và `occurrence_date` null. Trường lạ trong item bị bỏ qua. Thiếu `wallet_id` thì dùng ví mặc định.
+- CSV không xuất và không đọc `import_key`.
+
 ### Thùng rác
 - Sắp theo `deleted_at` giảm dần, rồi id giảm dần. Không phân trang.
 - Dọn mục có `deleted_at` cũ hơn đúng 30 × 24 giờ.
 - `restore` và xoá hẳn một mục không nằm trong thùng rác: 404. `DELETE /trash` khi rỗng vẫn 204.
-- `restore` không có nhánh 409: xoá ví hoặc danh mục đã xoá hẳn mục thùng rác dùng nó, nên mục còn lại luôn khôi phục được.
+- `restore`: 404 → 409 `CONFLICT` nếu mục có `import_key` khác null và một giao dịch **chưa xoá** khác (gồm cả khoản pending) đang mang đúng khoá đó. Trường hợp này xảy ra khi người dùng nhập lại sao kê bằng `force` rồi mở bản cũ trong thùng rác; khôi phục sẽ tính cùng một khoản hai lần. Muốn lấy lại bản cũ thì xoá bản mới trước. Khoá chỉ còn nằm trong `import_keys`, hoặc chỉ gắn với mục khác trong thùng rác, thì không chặn.
+- `restore` không có nhánh 409 nào về ví hay danh mục: xoá ví hoặc danh mục đã xoá hẳn mục thùng rác dùng nó.
 
 ### Ngân sách và báo cáo
 - `DELETE /budgets/total` khi chưa đặt: 404, giống hạn mức từng danh mục.
-- `PUT /budgets/:category_id`: 404 → (`category_id`) nếu là danh mục thu → (`monthly_limit`).
+- `PUT /budgets/:category_id`: 404 → body không phải đối tượng (`fields` rỗng) → (`category_id`) nếu là danh mục thu → (`monthly_limit`).
 - `summary` gom lỗi (`month`), (`wallet_id`); `trend` gom (`months`), (`end`), (`wallet_id`).
 
 ### Định kỳ
@@ -309,22 +340,22 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - Cách tính (hàm `skipBefore`): `last_generated` = kỳ cuối cùng có ngày < `resume_from`, tính theo lịch **sau khi áp các thay đổi trong cùng yêu cầu PUT**, và không bao giờ lùi so với giá trị cũ. Không có kỳ nào như vậy thì giữ nguyên. Phép tính này không xét `end_date` và `max_count`.
 - `generated_count` không đổi, nên kỳ bỏ qua không tiêu hao `max_count`. Hệ quả: `last_generated` có thể khác null khi `generated_count = 0`.
 - Ví dụ: hằng tháng từ 31/1/2024, `max_count` 4, đã sinh kỳ 31/1, tạm dừng, bật lại với `resume_from: '2024-04-30'` → `last_generated` = 2024-03-31, `next_date` = 2024-04-30, và còn sinh đúng 3 kỳ: 30/4, 31/5, 30/6.
-- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi yêu cầu không phải đang bật lại: gửi trong POST, quy tắc vốn đang hoạt động, hoặc `active` sau yêu cầu vẫn là false. Nếu chính `active` sai kiểu thì chỉ báo (`active`).
+- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi yêu cầu không phải đang bật lại: gửi trong POST, quy tắc vốn đang hoạt động, hoặc `active` sau yêu cầu vẫn là false. Nếu chính `active` sai kiểu thì không xét việc có đang bật lại hay không: `resume_from` đúng định dạng chỉ báo (`active`), sai định dạng báo cả (`active`) và (`resume_from`).
 - `resume_from` không được lưu và không có trong phản hồi.
 
 ### CSV
 - Ô số không thêm dấu `'` chống công thức, nên khoản điều chỉnh âm xuất là `-5`. Các ô chữ, gồm tên ví, vẫn theo quy tắc cũ.
 - Tiêu đề chỉ bắt buộc `date,type,category,amount`; `note`, `wallet`, `to_wallet` có thể thiếu.
 - Ô `wallet` trống = ví mặc định tại lúc bắt đầu import. Tên ví so khớp cả ví đã lưu trữ.
-- Dòng lỗi (tính vào `skipped`, có trong `errors`): sai bảng quy tắc loại giao dịch, tên ví hoặc danh mục quá 50 ký tự, và các lỗi đã có từ bản 1. Dòng lỗi không tạo ví hay danh mục nào.
+- Dòng lỗi (tính vào `skipped`, có trong `errors`): sai bảng quy tắc loại giao dịch, tên ví hoặc danh mục quá 50 ký tự, và các lỗi đã có từ bản 1. Dòng lỗi không tạo ví hay danh mục nào. Dòng sai `type` thì không xét tiếp quy tắc về tên danh mục và ví.
 - Dòng hợp lệ tạo mục còn thiếu theo thứ tự: ví đi, ví đến, danh mục.
 - Số dư ban đầu của ví không có trong CSV; muốn chuyển đầy đủ thì dùng backup.
 
 ### Sao lưu và phục hồi
 - Trong backup, ví không có `balance`, quy tắc không có `next_date`, giao dịch luôn có `deleted_at` (null nếu chưa xoá). Mỗi danh sách sắp theo id.
 - Kiểm tra: (`version`) → các danh sách bị thiếu, theo tên danh sách → từng bản ghi.
-- Khoá lỗi có dạng `transactions[3].amount`; phần tử không phải đối tượng thì là `transactions[3]`. Chỉ báo 20 lỗi đầu, theo thứ tự: `wallets`, `categories`, `recurring`, `transactions`, `budgets`, `budget_total`.
-- Bản 2 đòi **đủ mọi trường** của từng bản ghi; thiếu trường nào báo ở trường đó. Không đoán giá trị, vì đoán có thể làm sai số dư hoặc làm sống lại mục đã xoá.
+- Khoá lỗi có dạng `transactions[3].amount`; phần tử không phải đối tượng thì là `transactions[3]`. Chỉ báo 20 lỗi đầu, theo thứ tự: `wallets`, `categories`, `recurring`, `transactions`, `budgets`, `budget_total`, `import_keys`.
+- Bản 2 đòi **đủ mọi trường** của từng bản ghi, trừ `import_key` (thiếu thì coi là null, vì file bản 2 cũ chưa có); thiếu trường nào báo ở trường đó. Không đoán giá trị, vì đoán có thể làm sai số dư hoặc làm sống lại mục đã xoá.
 - Bản 2 còn kiểm tra:
   - `uid`: UUID v4 viết thường, không trùng trong cùng danh sách.
   - `updated_at`, `created_at`, `deleted_at`: thời điểm ISO có múi giờ.
@@ -333,10 +364,17 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
   - `recurring_id`: null hoặc có trong danh sách `recurring`.
   - (`wallets`) khi không có ví nào đang hoạt động, kể cả danh sách rỗng.
   - (`budget_total`) khi thiếu, hoặc không phải null hay số tiền hợp lệ.
+- `import_keys` (chỉ bản 2), sắp theo `key` trong file backup:
+  - Thiếu hẳn thì coi là danh sách rỗng. Có mà không phải mảng: (`import_keys`), báo cùng lúc với các danh sách bị thiếu.
+  - (`import_keys[i].key`) khi không phải chuỗi 1..300 ký tự hoặc bị trùng; (`import_keys[i].created_at`) khi không phải thời điểm hợp lệ.
+  - Sau đó **luôn** bổ sung khoá của mọi giao dịch trong file, kể cả trong thùng rác, nếu danh sách chưa có, với `created_at` của giao dịch đầu tiên mang khoá đó. Vì vậy file cũ và file bị sửa tay vẫn chống trùng đúng.
+  - Restore bản 1 xoá sạch danh sách. Phản hồi của restore không đếm `import_keys`.
 - `deleted_at` được đổi về UTC (`toISOString()`) khi lưu.
-- Bản 1: ví mặc định có id 1; `uid` sinh mới; `updated_at` của giao dịch = `created_at` của nó; `budget_total` và mọi quy tắc định kỳ hiện có bị xoá. Loại giao dịch ngoài `income`/`expense` là lỗi (`transactions[i].type`).
-- Giới hạn 32 MB của `/api/restore` ứng với khoảng 100.000 giao dịch ở định dạng bản 2 (ghi chú ngắn). Lớn hơn thì server trả 413.
+- Bản 1: chỉ đọc các trường của bản 1; trường lạ như `wallet_id`, `deleted_at`, `import_key` bị bỏ qua, không báo lỗi. Ví mặc định có id 1; `uid` sinh mới; `updated_at` của giao dịch = `created_at` của nó; `budget_total` và mọi quy tắc định kỳ hiện có bị xoá. Loại giao dịch ngoài `income`/`expense` là lỗi (`transactions[i].type`).
+- Giới hạn 32 MB của `/api/restore` ứng với khoảng 100.000 giao dịch ở định dạng bản 2 (ghi chú ngắn). Lớn hơn thì server trả 413; chế độ trình duyệt vẫn nhận.
 
-### Nâng cấp dữ liệu từ bản 1
-- Giữ nguyên id và mọi trường cũ; `updated_at` của giao dịch = `created_at`; ví, `uid`, `sort_order` như mô tả ở trên.
-- Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v1.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v1.bak`). Bản chép đã có thì không ghi đè. Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.
+### Nâng cấp dữ liệu từ bản cũ
+- Từ schema 2 (chưa có khoá chống trùng) lên 3: mọi `import_key` là null, `import_keys` rỗng, không đổi gì khác. Số phiên bản schema này là của kho dữ liệu; `version` của file backup vẫn là 2.
+- Từ bản 1: giữ nguyên id và mọi trường cũ; `updated_at` của giao dịch = `created_at`; ví, `uid`, `sort_order` như mô tả ở trên.
+- Trình duyệt: IndexedDB dùng cùng số phiên bản (1, 2, 3) và nâng cấp trong một transaction `versionchange`; lỗi ở đâu thì sổ cũ còn nguyên. Khi đi từ bản 1, dữ liệu cũ được giữ thêm dưới dạng file backup bản 1 cho tới khi người dùng xoá sạch dữ liệu.
+- Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v<phiên bản cũ>.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v2.bak`). Bản chép đã có thì không ghi đè. Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.

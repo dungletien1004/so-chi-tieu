@@ -1,2 +1,2 @@
-// Kho trong bộ nhớ nay nằm ở public/js/memstore.js vì sổ mẫu cũng dùng.
+// Kho trong bộ nhớ nằm ở public/js/memstore.js vì sổ mẫu cũng dùng.
 export { memStore } from '../public/js/memstore.js';

@@ -1,5 +1,6 @@
 import { api, connect, inSample } from './api.js';
 import { h } from './dom.js';
+import { today } from './format.js';
 import { t } from './i18n.js';
 import { markNav, menuItem } from './menu.js';
 import { parseHash } from './nav.js';
@@ -7,9 +8,9 @@ import { paintShell, wireShell } from './prefs.js';
 import { createQuickBar } from './quick.js';
 import { closeSample } from './samplebook.js';
 import { settings } from './settings.js';
-import { forget } from './store.js';
+import { changed, forget, runDue } from './store.js';
 import { openTxForm } from './txform.js';
-import { button, closeAllDialogs, confirmDialog, errorState, toast } from './ui.js';
+import { button, closeAllDialogs, confirmDialog, download, errorState, errorText, toast } from './ui.js';
 import { budgets } from './views/budgets.js';
 import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
@@ -50,6 +51,9 @@ function placeBar(screen) {
 /** Vị trí của dòng giao dịch đang có tiêu điểm, để dòng đó bị xoá thì chuyển sang dòng kế. */
 const rowIndex = (el) => [...view.querySelectorAll('.tx')].indexOf(el?.closest('.tx'));
 
+/** Trang giấy trống giữ sẵn chỗ cho nội dung trong lúc chờ. */
+const showBlank = () => view.replaceChildren(h('div', { class: 'paper blank', role: 'status' }, h('span', { class: 'sr' }, t('Đang mở…'))));
+
 async function show() {
   let { route, params } = parseHash();
   if (!VIEWS[route]) route = 'tong-quan';
@@ -59,8 +63,8 @@ async function show() {
   markNav(route);
   document.title = `${menuItem(route).label()} | ${t('Sổ Chi Tiêu')}`;
   view.setAttribute('aria-busy', 'true');
-  // Chỉ hiện "đang tải" khi thật sự chậm, để không nháy ở mỗi lần chuyển màn hình. Trang giấy trống giữ sẵn chỗ cho nội dung.
-  const slow = current !== route && current !== 'welcome' && setTimeout(() => view.replaceChildren(h('div', { class: 'paper blank', role: 'status' }, h('span', { class: 'sr' }, t('Đang mở…')))), 180);
+  // Chỉ hiện "đang tải" khi thật sự chậm, để không nháy ở mỗi lần chuyển màn hình.
+  const slow = current !== route && current !== 'welcome' && setTimeout(showBlank, 180);
   const openNew = params.moi !== undefined;
   if (openNew) history.replaceState(null, '', `#/${route}`);
 
@@ -106,7 +110,7 @@ async function show() {
 }
 
 /** Vừa mở sổ mẫu hoặc quay về sổ của mình: bắt đầu lại từ Tổng quan với dữ liệu của sổ đó. */
-function bookChanged() {
+async function bookChanged() {
   closeAllDialogs();
   forget();
   document.getElementById('sample-strip').hidden = !inSample();
@@ -114,11 +118,14 @@ function bookChanged() {
   document.getElementById('toasts').replaceChildren();
   current = 'book'; // khác null để tiêu điểm chuyển về tiêu đề, khác mọi màn hình để cuộn về đầu
   history.replaceState(null, '', '#/tong-quan');
+  await catchUp();
   show();
 }
 
 function wire() {
-  addEventListener('hashchange', () => { closeAllDialogs(); show(); });
+  addEventListener('hashchange', () => { closeAllDialogs(); if (api) show(); });
+  // Để ứng dụng mở qua đêm rồi quay lại thì đã sang ngày mới.
+  document.addEventListener('visibilitychange', async () => { if (!document.hidden && api && await catchUp()) changed(); });
   addEventListener('data-changed', () => { if (api) show(); });
   addEventListener('book-changed', bookChanged);
   document.getElementById('sample-close').addEventListener('click', closeSample);
@@ -132,25 +139,40 @@ function wire() {
   });
 }
 
+/** Sinh khoản định kỳ đến hạn. Lỗi ở đây không được chặn người dùng mở sổ. */
+async function catchUp() {
+  try { return await runDue(); } catch (e) { console.error(e); toast(errorText(e), 'bad'); return 0; }
+}
+
 /* ---------- Khởi động ---------- */
 async function start(options) {
   view.setAttribute('aria-busy', 'true');
+  // Nâng cấp một sổ lớn có thể mất vài giây: đừng để trang trắng.
+  const slow = setTimeout(showBlank, 400);
   try {
     if (await connect(options)) {
+      await catchUp();
+      clearTimeout(slow);
       await show();
       if (api.mode === 'local') serviceWorker();
       return;
     }
+    clearTimeout(slow);
     view.replaceChildren(errorState(
       new Error(t('Không kết nối được với máy chủ. Kiểm tra cửa sổ đang chạy Sổ Chi Tiêu còn mở không, rồi thử lại.')), () => start(),
       button(t('Dùng sổ riêng trong trình duyệt'), () => confirmDialog({
         title: t('Chuyển sang sổ trong trình duyệt?'),
         message: h('p', {}, t('Đây là một sổ khác, không có dữ liệu trên máy chủ. Dữ liệu trên máy chủ vẫn còn nguyên và sẽ hiện lại khi máy chủ chạy.')),
         confirmLabel: t('Chuyển'), busyLabel: t('Đang mở…'), action: () => connect({ forceLocal: true }),
-      }).then((ok) => { if (ok) show(); }))));
+      }).then(async (ok) => { if (ok) { await catchUp(); show(); } }))));
   } catch (e) {
+    clearTimeout(slow);
     if (e.name !== 'ApiError') console.error(e);
-    view.replaceChildren(errorState(e, () => start(options)));
+    view.replaceChildren(errorState(e, () => start(options),
+      // Không nâng cấp được sổ bản cũ: cho người dùng lấy dữ liệu ra ngay.
+      e.rescue && button(t('Tải dữ liệu cũ về máy'), async () => {
+        try { download(await e.rescue(), `sochitieu-${today()}.json`); } catch (x) { console.error(x); toast(errorText(e), 'bad'); }
+      })));
   }
   view.removeAttribute('aria-busy');
   document.body.dataset.screen = 'error';

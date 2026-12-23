@@ -186,9 +186,12 @@ test('khoản lặp và gợi ý ghi chú lấy lần gần nhất', () => {
 test('xem trước file khôi phục: đếm đúng, bỏ qua ngày hỏng, từ chối file lạ', () => {
   const file = { version: 1, exported_at: '2026-12-01T00:00:00Z', categories: [{}, {}], transactions: [{ date: '2026-03-02' }, { date: '2025-01-31' }, { date: 'hỏng' }, null], budgets: [] };
   const { made, ...info } = describeBackup(JSON.stringify(file));
-  assert.deepEqual(info, { transactions: 4, categories: 2, budgets: 0, from: '2025-01-31', to: '2026-03-02' });
+  assert.deepEqual(info, { transactions: 4, categories: 2, budgets: 0, wallets: 1, recurring: 0, trash: 0, from: '2025-01-31', to: '2026-03-02' });
+  const v2 = { ...file, version: 2, wallets: [{}, {}], recurring: [{}], transactions: [...file.transactions, { date: '2020-01-01', deleted_at: '2026-01-01T00:00:00Z' }, { date: '2030-01-01', pending: true }] };
+  assert.deepEqual({ ...describeBackup(JSON.stringify(v2)), made: 0 }, { ...info, made: 0, wallets: 2, recurring: 1, trash: 1 });
+  assert.equal(describeBackup(JSON.stringify({ ...v2, wallets: undefined })), null);
   assert.equal(made.toISOString(), '2026-12-01T00:00:00.000Z');
-  assert.deepEqual(describeBackup(JSON.stringify({ ...file, exported_at: 'x', transactions: [] })), { made: null, transactions: 0, categories: 2, budgets: 0, from: null, to: null });
+  assert.deepEqual(describeBackup(JSON.stringify({ ...file, exported_at: 'x', transactions: [] })), { made: null, transactions: 0, categories: 2, budgets: 0, wallets: 1, recurring: 0, trash: 0, from: null, to: null });
   for (const bad of ['', '{', 'null', '[]', '{"version":1}', '{"version":9,"categories":[],"transactions":[],"budgets":[]}']) assert.equal(describeBackup(bad), null, bad);
 });
 
@@ -233,11 +236,11 @@ test('đoán danh mục cho biết khi nào lấy theo lần trước', () => {
 });
 
 test('thứ tự danh mục: "Khác" đứng cuối, nhưng thứ tự người dùng tự sắp thì giữ', () => {
-  const spend = categories.filter((c) => c.type === 'expense').sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  const spend = categories.filter((c) => c.type === 'expense').map((c) => ({ ...c, sort_order: 0 })).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
   const names = usualOrder(spend).map((c) => c.name);
   assert.equal(names[0], 'Ăn uống');
   assert.equal(names.at(-1), 'Khác');
-  const own = usualOrder([{ id: 90, name: 'Mèo', type: 'expense', icon: '🐱' }, ...spend]).map((c) => c.name);
+  const own = usualOrder([{ id: 90, name: 'Mèo', type: 'expense', icon: '🐱', sort_order: 0 }, ...spend]).map((c) => c.name);
   assert.deepEqual(own.slice(-2), ['Mèo', 'Khác']);
   const sorted = spend.map((c, i) => ({ ...c, sort_order: i }));
   assert.deepEqual(usualOrder(sorted), sorted);

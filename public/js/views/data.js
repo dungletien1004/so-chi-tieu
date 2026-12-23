@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 import { iosSteps, iosWarning } from '../notices.js';
 import { askToPersist, browserName, isIosTab, persisted, requestPersist } from '../persist.js';
 import { closeSample } from '../samplebook.js';
-import { changed } from '../store.js';
+import { changed, runDue } from '../store.js';
 import { busy, button, confirmDialog, download, errorBox, field, showErrors, toast } from '../ui.js';
 
 /** Trình duyệt có cam kết giữ dữ liệu hay không, kèm nút xin nếu chưa. */
@@ -56,7 +56,9 @@ async function restoreFrom(pick) {
   const info = describeBackup(text);
   if (!info) { toast(t('Đây không phải file sao lưu của Sổ Chi Tiêu.'), 'bad'); return; }
   const now = await api.transactions({ limit: 1 }).catch(() => null);
-  const fresh = now?.total === 0; // sổ trống thì không có gì để mất, khỏi bắt đánh dấu
+  // Sổ trống hẳn (cả thùng rác, ví, định kỳ) thì không có gì để mất, khỏi bắt đánh dấu.
+  const fresh = now?.total === 0 && await Promise.all([api.trash(), api.recurring(), api.wallets()])
+    .then(([trash, rules, wallets]) => !trash.total && !rules.length && wallets.length < 2, () => false);
   const line = (label, value) => [h('dt', {}, label), h('dd', {}, value)];
   let counts;
   const done = await confirmDialog({
@@ -65,10 +67,11 @@ async function restoreFrom(pick) {
       h('dl', { class: 'facts' }, line(t('File'), pick.name), info.made && line(t('Ngày sao lưu'), dateText(iso(info.made))),
         line(t('Giao dịch'), num(info.transactions)),
         info.from && line(t('Khoảng ngày'), info.from === info.to ? dateText(info.from) : t('{from} đến {to}', { from: dateText(info.from), to: dateText(info.to) })),
-        line(t('Danh mục', { n: 2 }), num(info.categories)), line(t('Hạn mức'), num(info.budgets))),
+        line(t('Danh mục', { n: 2 }), num(info.categories)), line(t('Hạn mức'), num(info.budgets)),
+        info.wallets > 1 && line(t('Ví', { n: 2 }), num(info.wallets)), info.recurring > 0 && line(t('Khoản định kỳ'), num(info.recurring)), info.trash > 0 && line(t('Trong thùng rác'), num(info.trash))),
       !info.transactions && h('p', { class: 'warn-text' }, t('File này không có giao dịch nào.')),
       fresh ? h('p', {}, t('Danh mục và hạn mức hiện có sẽ được thay bằng nội dung file này.')) : [h('p', {}, now && `${t('Sổ hiện tại có {n} giao dịch.', { n: now.total })} `,
-        t('Mọi giao dịch, danh mục và hạn mức đang có sẽ bị xoá và thay bằng nội dung file này. Không hoàn tác được.')),
+        t('Mọi giao dịch, ví, danh mục, hạn mức và khoản định kỳ đang có sẽ bị xoá và thay bằng nội dung file này. Không hoàn tác được.')),
       h('p', {}, t('Nên giữ lại một bản của dữ liệu hiện tại trước.')), h('div', { class: 'actions start' }, backupButtons())]],
     consent: fresh ? undefined : t('Tôi hiểu dữ liệu hiện tại sẽ bị thay thế'),
     confirmLabel: fresh ? t('Khôi phục') : t('Thay bằng file này'), busyLabel: t('Đang khôi phục…'), safe: fresh,
@@ -78,7 +81,8 @@ async function restoreFrom(pick) {
   // Dữ liệu vừa khôi phục đang nằm trong chính file đó, nên lần sao lưu gần nhất là ngày của file.
   setLastBackup(info.made && info.made <= new Date() ? info.made.toISOString() : '');
   askToPersist();
-  toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(counts.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
+  await runDue({ force: true }).catch(console.error); // file cũ có thể có khoản định kỳ đã đến hạn
+  toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(info.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
   changed();
 }
 export const restorePicker = (label, cls = '') => filePicker(label, '.json,.txt,application/json,text/plain', restoreFrom, cls);
@@ -148,7 +152,7 @@ function importSection() {
 function wipeSection() {
   if (!api.wipe) return null;
   return h('section', { class: 'card wipe' }, h('h2', {}, t('Xoá sạch dữ liệu')),
-    h('p', {}, t('Xoá mọi giao dịch, danh mục và hạn mức trong trình duyệt này rồi bắt đầu lại với danh mục mặc định.')),
+    h('p', {}, t('Xoá mọi giao dịch, ví, danh mục, hạn mức và khoản định kỳ trong trình duyệt này rồi bắt đầu lại với danh mục mặc định.')),
     h('div', { class: 'actions start' }, button(t('Xoá sạch…'), async () => {
       const done = await confirmDialog({
         title: t('Xoá sạch dữ liệu?'), message: h('p', {}, t('Không hoàn tác được. Nếu còn cần, hãy tải file sao lưu trước.')),

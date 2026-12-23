@@ -4,7 +4,7 @@ import { about, addMonths, isMonth, money, monthName, percent, thisMonth, today 
 import { usualOrder } from '../guess.js';
 import { t } from '../i18n.js';
 import { go } from '../nav.js';
-import { categoriesOf, category, changed, loadCategories } from '../store.js';
+import { category, changed, loadCategories, pickable } from '../store.js';
 import { budgetState, busy, button, confirmDialog, emoji, errorBox, field, moneyInput, monthPassed, monthPicker, openDialog, progress, showErrors, toast } from '../ui.js';
 import { ledgerPage } from './parts.js';
 
@@ -62,7 +62,7 @@ async function averages(signal) {
 const rounded = (n) => { const step = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1); return Math.round(n / step) * step; };
 
 function suggestions({ n, of }, taken) {
-  const list = of.filter(([id, avg]) => !taken.has(id) && avg > 0).slice(0, 3);
+  const list = of.filter(([id, avg]) => !taken.has(id) && !category(id).hidden && avg > 0).slice(0, 3);
   if (!n || !list.length) return null;
   for (const [id] of list) taken.add(id); // đã mời ở đây thì không lặp lại trong danh sách bên dưới
   return h('ul', { class: 'card budget-tips' }, list.map(([id, avg]) => {
@@ -98,7 +98,7 @@ export async function budgets(params, signal) {
       h('span', { class: 'sr' }, t('Sửa hạn mức'))));
   };
   const tips = list.length < 3 ? suggestions(await averages(signal), taken) : null;
-  const free = usualOrder(categoriesOf('expense')).filter((c) => !taken.has(c.id) && !c.hidden);
+  const free = usualOrder(pickable('expense')).filter((c) => !taken.has(c.id));
 
   return h('div', { class: 'narrow' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Ngân sách')),
     monthPicker(month, (to) => go('ngan-sach', { thang: to === thisMonth() ? '' : to }))),

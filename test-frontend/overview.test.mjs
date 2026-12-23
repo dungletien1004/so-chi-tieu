@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { dayLevels, samePeriod, sinceFirst, versus } from '../public/js/compare.js';
 import { defaultCategories, summary } from '../public/js/core.js';
-import { about, tiny } from '../public/js/format.js';
+import { about, tiny, today as realToday } from '../public/js/format.js';
+import { createLocalApi } from '../public/js/api-local.js';
+import { memStore } from '../public/js/memstore.js';
 import { insights } from '../public/js/insights.js';
 import { createSample, sampleBook } from '../public/js/samplebook.js';
 import { pickLang, settings } from '../public/js/settings.js';
@@ -152,13 +154,22 @@ test('sổ mẫu: 4 tháng, không có ngày tương lai, khoản mới nhất t
     Object.assign(settings, { currency, lang });
     for (const now of ['2026-12-23', '2026-03-01', '2026-02-28']) {
       const book = sampleBook(now);
-      assert.equal(new Set(book.transactions.map((x) => x.date.slice(0, 7))).size, 4);
+      const live = book.transactions.filter((x) => !x.deleted_at && !x.pending);
+      assert.equal(new Set(live.map((x) => x.date.slice(0, 7))).size, 4);
       assert.ok(book.transactions.every((x) => x.date <= now && Number.isInteger(x.amount) && x.amount > 0));
-      assert.ok(new Set(book.transactions.slice(-3).map((x) => x.category_id)).size === 3, now);
+      assert.ok(new Set(live.slice(-3).map((x) => x.category_id)).size === 3, now);
     }
     const api = await createSample();
     assert.equal(api.mode, 'sample');
-    for (const name of ['backup', 'restore', 'wipe', 'addSample', 'hasSample']) assert.equal(api[name], undefined, name);
+    for (const name of ['backup', 'restore', 'wipe', 'beforeUpgrade', 'addSample', 'removeSample', 'hasSample']) assert.equal(api[name], undefined, name);
+    // Đủ thứ để mọi màn hình có dữ liệu: ba ví còn tiền, chuyển khoản, quy tắc định kỳ, một khoản chờ, một khoản trong thùng rác.
+    const wallets = await api.wallets();
+    assert.equal(wallets.length, 3);
+    assert.ok(wallets.every((w) => w.balance > 0), JSON.stringify(wallets.map((w) => [w.name, w.balance])));
+    assert.ok((await api.transactions({ type: 'transfer' })).total >= 6);
+    assert.equal((await api.recurring()).length, 3);
+    assert.deepEqual(await api.runRecurring(realToday()), { created: 0, pending: 1 }); // các kỳ tới hôm nay đã có sẵn
+    assert.equal((await api.trash()).total, 1);
     const before = (await api.transactions({ limit: 1 })).total;
     const [first] = (await api.transactions({ limit: 1 })).items;
     await api.createTransaction({ date: first.date, type: first.type, amount: 5, category_id: first.category_id, note: 'thử' });
@@ -174,4 +185,26 @@ test('ngôn ngữ lần đầu theo trình duyệt, lựa chọn đã lưu luôn
   assert.equal(pickLang(null, ['vigo']), 'en');
   assert.equal(pickLang('vi', ['en-US']), 'vi');
   assert.equal(pickLang('xx', ['en-US']), 'en');
+  assert.equal(pickLang(null, ['en-US'], true), 'vi'); // người dùng cũ chưa từng chọn vẫn thấy tiếng Việt sau khi cập nhật
+});
+
+test('chuyển khoản, điều chỉnh, khoản chờ và thùng rác không lọt vào Còn lại, lịch và câu nhận xét', async () => {
+  const api = createLocalApi(memStore());
+  await api.init();
+  const bank = await api.createWallet({ name: 'Ngân hàng', type: 'bank', icon: '🏦', color: '#0ea5e9' });
+  const food = (await api.categories()).find((c) => c.name === 'Ăn uống').id;
+  const spend = { date: '2026-12-05', type: 'expense', amount: 100, category_id: food };
+  await api.createTransaction(spend);
+  const gone = await api.createTransaction({ ...spend, amount: 7 });
+  await api.deleteTransaction(gone.id);
+  await api.createTransaction({ date: '2026-12-05', type: 'transfer', amount: 5000, to_wallet_id: bank.id });
+  await api.createTransaction({ date: '2026-12-06', type: 'adjustment', amount: -900 });
+  await api.createRecurring({ ...spend, freq: 'monthly', interval: 1, start_date: '2026-12-07', mode: 'confirm' });
+  await api.runRecurring('2026-12-10');
+  const sum = await api.summary('2026-12');
+  assert.deepEqual([sum.income, sum.expense, sum.balance], [0, 100, -100]);
+  assert.deepEqual(sum.by_day.filter((d) => d.expense || d.income).map((d) => [d.date, d.expense]), [['2026-12-05', 100]]);
+  await api.restoreTransaction(gone.id); // hoàn tác xoá: đúng bản ghi cũ quay lại
+  const back = (await api.transactions({ type: 'expense' })).items.find((x) => x.id === gone.id);
+  assert.deepEqual([back.uid, back.created_at], [gone.uid, gone.created_at]);
 });

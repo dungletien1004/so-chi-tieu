@@ -73,7 +73,7 @@ it('mở DB bản 1: giữ nguyên từng dòng, từng con số; thêm ví mặ
   assert.deepEqual(read(db), expected);
   assert.equal(expected[0].length, 4);
   assert.equal(expected[2].length, 2);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
   assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map((r) => r.integrity_check), ['ok']);
   assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '%_v2%' OR sql LIKE '%_v2%'").all(), []);
@@ -93,7 +93,7 @@ it('mở DB bản 1: giữ nguyên từng dòng, từng con số; thêm ví mặ
     assert.deepEqual([total, sum_income, sum_expense], [4, 1e12, 745_001]);
     for (const t of items) {
       assert.match(t.uid, UUID);
-      assert.deepEqual([t.wallet_id, t.to_wallet_id, t.pending, t.recurring_id, t.updated_at], [id, null, false, null, t.created_at]);
+      assert.deepEqual([t.wallet_id, t.to_wallet_id, t.pending, t.recurring_id, t.import_key, t.updated_at], [id, null, false, null, null, t.created_at]);
     }
     assert.equal(new Set(items.map((t) => t.uid)).size, 4);
     assert.deepEqual(await api.ok('GET', '/api/budgets?month=2023-12'), [
@@ -162,6 +162,44 @@ it('chép file trước khi nâng cấp; mở lại hoặc đã có bản chép 
   assert.equal(readFileSync(bakOf(second.path), 'utf8'), 'bản cũ');
 });
 
+it('mở DB bản 2: giữ nguyên mọi dòng của mọi bảng, thêm import_key rỗng, có bản chép', () => {
+  const path = join(dir, 'v2.db');
+  const old = new DatabaseSync(path);
+  old.exec(readFileSync(new URL('./schema-v2.sql', import.meta.url), 'utf8'));
+  old.exec(`
+    INSERT INTO wallets VALUES (1, 'w1', 'Tiền mặt', 'cash', '💵', '#111111', -5, 0, 0, 1, 'x'), (4, 'w4', 'VCB', 'bank', '🏦', '#222222', 7, 1, 1, 0, 'x');
+    INSERT INTO categories VALUES (2, 'c2', 'Ăn', 'expense', '#333333', '🍜', 3, 1, 'x');
+    INSERT INTO recurring VALUES (3, 'r3', 'expense', 9, 2, 1, NULL, 'n', 'monthly', 1, '2024-01-31', NULL, 5, 'confirm', 1, '2024-01-31', 1, 'x');
+    INSERT INTO transactions (id, uid, date, type, amount, category_id, wallet_id, to_wallet_id, note, pending, recurring_id, occurrence_date, created_at, updated_at, deleted_at) VALUES
+      (1, 't1', '2024-01-01', 'expense', 1000000000000, 2, 1, NULL, 'a', 0, NULL, NULL, 'x', 'y', NULL),
+      (5, 't5', '2024-01-02', 'transfer', 6, NULL, 1, 4, '', 0, NULL, NULL, 'x', 'y', '2999-01-01T00:00:00.000Z'),
+      (6, 't6', '2024-01-31', 'expense', 9, 2, 1, NULL, 'n', 1, 3, '2024-01-31', 'x', 'y', NULL),
+      (7, 't7', '2024-01-03', 'adjustment', -8, NULL, 4, NULL, '', 0, NULL, NULL, 'x', 'y', NULL);
+    INSERT INTO budgets VALUES (2, 11);
+    INSERT INTO budget_total VALUES (1, 12);
+    DELETE FROM transactions WHERE id = 7;`);
+  const tables = ['wallets', 'categories', 'recurring', 'transactions', 'budgets', 'budget_total', 'sqlite_sequence'];
+  const read = (db) => tables.map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1`).all().map((row) => ({ ...row })));
+  const expected = read(old);
+  assert.equal(expected[3].length, 3);
+  old.close();
+
+  const db = openDb(path);
+  const actual = read(db);
+  actual[3] = actual[3].map(({ import_key, ...rest }) => {
+    assert.equal(import_key, null);
+    return rest;
+  });
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(db.prepare('SELECT * FROM import_keys').all(), []);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  db.close();
+  const copy = new DatabaseSync(`${path}.truoc-nang-cap-v2.bak`, { readOnly: true });
+  assert.deepEqual(read(copy), expected);
+  assert.equal(copy.prepare('PRAGMA user_version').get().user_version, 2);
+  copy.close();
+});
+
 it('không chép được thì dừng, không nâng cấp', () => {
   const { path, db: old } = createV1('khongchep.db');
   old.close();
@@ -184,7 +222,7 @@ it('DB bản 1 rỗng và DB phiên bản mới hơn', () => {
   old.close();
   const db = openDb(path);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM categories').get().n, 13);
-  db.exec('PRAGMA user_version = 3');
+  db.exec('PRAGMA user_version = 4');
   db.close();
   assert.throws(() => openDb(path), /phiên bản mới hơn/);
 });
