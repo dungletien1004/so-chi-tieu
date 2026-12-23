@@ -14,6 +14,7 @@ export const MENU = [
   { route: 'ngan-sach', place: 'tab', icon: 'gauge', label: () => t('Ngân sách') },
   { route: 'them', place: 'phone', icon: 'more', label: () => t('Thêm') },
   { route: 'danh-muc', place: 'more', icon: 'tag', label: () => t('Danh mục', { n: 2 }) },
+  { route: 'nhap-sao-ke', place: 'more', icon: 'bank', label: () => t('Nhập sao kê') },
   { route: 'du-lieu', place: 'more', icon: 'save', label: () => t('Sao lưu và dữ liệu') },
   { route: 'cai-dat', place: 'last', icon: 'sliders', label: () => t('Cài đặt') },
 ];
