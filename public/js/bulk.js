@@ -92,7 +92,7 @@ export function pickBar({ picked, onall, ondone, wallets }) {
   const act = (name, label, fn, cls = '') => button([icon(name), h('span', {}, label)], async () => { if (await fn(picked())) ondone(); }, `quiet ${cls}`);
   const tools = [act('trash', t('Xoá'), bulkDelete, 'danger-text'), act('tag', t('Danh mục', { n: 1 }), bulkCategory), wallets && act('wallet', t('Ví', { n: 1 }), bulkWallet)].filter(Boolean);
   const all = button('', onall, 'quiet slim');
-  const el = h('div', { class: 'pickbar', role: 'toolbar', 'aria-label': t('Việc với các khoản đã chọn') },
+  const el = h('div', { class: 'pickbar', role: 'group', 'aria-label': t('Việc với các khoản đã chọn') },
     h('div', { class: 'pick-head' }, count, all, button(t('Xong'), ondone, 'quiet slim')), h('div', { class: 'pick-tools' }, tools));
   return {
     el,

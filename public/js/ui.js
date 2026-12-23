@@ -13,28 +13,52 @@ export const emoji = (c, cls = '') =>
   h('span', { class: `emoji ${cls}`, 'aria-hidden': 'true', style: { '--c': c.color } }, c.icon);
 
 /* ---------- Thông báo ngắn ---------- */
+/** Hộp thoại mở thì phần còn lại của trang bị khoá, nên thông báo phải nằm trong hộp thoại mới đọc và bấm được. */
+const toastBox = () => [...document.querySelectorAll('dialog[open]:not(.closing) > .toasts')].at(-1) || document.getElementById('toasts');
+const MAC = /Mac|iP/.test(globalThis.navigator?.platform ?? '');
 /**
  * `actions`: các nút trong thông báo; bấm nút nào thì thông báo cũng đóng. `ms`: thời gian hiện, bỏ trống khi có nút thì ở lại tới khi đóng.
  * Đang trỏ chuột hoặc đặt tiêu điểm vào thì không tự tắt, để kịp đọc và kịp bấm.
+ * Có nút hoặc báo lỗi thì hết `ms` vẫn chưa tắt, chỉ nhường chỗ ở lần chạm kế tiếp vào chỗ khác, khi sang màn hình khác hoặc bấm Esc:
+ * người dùng bàn phím và trình đọc màn hình không phải chạy đua với đồng hồ.
  */
-export function toast(message, kind = 'ok', actions = null, ms = actions ? 0 : kind === 'bad' ? 9000 : 4000) {
-  const box = document.getElementById('toasts');
+export function toast(message, kind = 'ok', actions = null, ms = actions ? 0 : kind === 'bad' ? 9000 : Math.max(4000, message.length * 70)) {
+  const box = toastBox();
   const el = h('div', { class: `toast ${kind}` }, icon(kind === 'bad' ? 'warn' : 'ok'), h('span', {}, message),
-    actions && h('div', { class: 'toast-actions', onclick: () => el.remove() }, actions),
-    !(actions && ms) && iconButton('close', t('Đóng thông báo'), () => el.remove()));
+    actions && h('div', { class: 'toast-actions', onclick: () => dropToast(el) }, actions),
+    !(actions && ms) && iconButton('close', t('Đóng thông báo'), () => dropToast(el)));
   // Chỉ hoàn tác được việc gần nhất, nên lời mời hoàn tác cũ biến mất khi có lời mời mới.
-  if (actions && ms) { box.querySelector('.undoable')?.remove(); el.classList.add('undoable'); }
+  if (actions && ms) { box.querySelector('.undoable')?.remove(); el.classList.add('undoable'); actions.at(-1).setAttribute('aria-keyshortcuts', 'Control+Z'); actions.at(-1).dataset.keys = MAC ? '⌘Z' : 'Ctrl+Z'; }
   box.append(el);
   while (box.children.length > 3) box.firstChild.remove();
+  el.addEventListener('focusin', (e) => { if (!el.contains(e.relatedTarget)) el.from = e.relatedTarget; });
   if (!ms) return;
   let timer;
-  const wait = () => { clearTimeout(timer); timer = setTimeout(() => el.remove(), ms); };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => { if (actions || kind === 'bad') el.classList.add('stale'); else dropToast(el); }, ms); };
   const hold = () => clearTimeout(timer);
   el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') hold(); });
   el.addEventListener('pointerleave', wait);
   el.addEventListener('focusin', hold);
   el.addEventListener('focusout', wait);
   wait();
+}
+/** Đóng thông báo; tiêu điểm đang ở trong đó thì trả về chỗ cũ. */
+function dropToast(el) {
+  const had = el.contains(document.activeElement);
+  el.remove();
+  if (had) (el.from?.isConnected ? el.from : el.from?.id && document.getElementById(el.from.id) || document.querySelector('#view h1'))?.focus({ preventScroll: true });
+}
+/** Phím và cú chạm cho thông báo: Ctrl+Z hoàn tác việc vừa làm (ô đang có chữ thì vẫn là hoàn tác gõ chữ), Esc đóng. */
+export function wireToasts() {
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { const el = e.target.closest?.('.toast') || (!document.querySelector('dialog[open]') && document.querySelector('#toasts .toast:last-child')); if (el) dropToast(el); return; }
+    if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.target.matches?.('input:not([type=checkbox],[type=radio]),textarea') && e.target.value)) return;
+    const undo = toastBox().querySelector('.undoable [data-keys]');
+    if (undo) { e.preventDefault(); undo.click(); }
+  });
+  const clear = (keep) => { for (const el of document.querySelectorAll('.toast.stale')) if (!el.contains(keep)) dropToast(el); };
+  addEventListener('pointerdown', (e) => clear(e.target), true);
+  addEventListener('hashchange', () => clear(null));
 }
 
 /* ---------- Trạng thái ---------- */
@@ -83,7 +107,7 @@ export function openDialog({ title, body, cls = '', role, light = false }) {
   let locked = false;
   let value;
   const dialog = h('dialog', { class: `dialog ${cls}`, 'aria-labelledby': id, role },
-    h('div', { class: 'dialog-head' }, h('h2', { id }, title), iconButton('close', t('Đóng'), () => ctl.close())), body);
+    h('div', { class: 'dialog-head' }, h('h2', { id }, title), iconButton('close', t('Đóng'), () => ctl.close())), body, h('div', { class: 'toasts', role: 'status', 'aria-atomic': 'false' }));
   const ctl = {
     dialog,
     get open() { return dialog.open && !dialog.classList.contains('closing'); },
@@ -100,7 +124,9 @@ export function openDialog({ title, body, cls = '', role, light = false }) {
   ctl.closed = new Promise((resolve) => {
     dialog.addEventListener('close', () => {
       dialog.remove();
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      toastBox().append(...dialog.querySelectorAll(':scope > .toasts > .toast'));
+      // Nút đã mở hộp thoại có thể vừa được dựng lại: tìm theo id.
+      (opener?.isConnected ? opener : document.getElementById(opener?.id || ' '))?.focus({ preventScroll: true });
       resolve(value);
     });
   });
@@ -162,11 +188,13 @@ export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đa
       cancel.focus();
     }
   }, safe ? 'primary' : 'danger');
+  const about = uid('about');
   const ctl = openDialog({
     title, role: 'alertdialog', cls: 'small',
-    body: h('div', { class: 'dialog-body' }, message, check && h('label', { class: 'consent' }, check, h('span', {}, consent)),
+    body: h('div', { class: 'dialog-body' }, h('div', { class: 'stack', id: about }, message), check && h('label', { class: 'consent' }, check, h('span', {}, consent)),
       err, h('div', { class: 'actions' }, cancel, ok)),
   });
+  ctl.dialog.setAttribute('aria-describedby', about); // không có thì trình đọc màn hình chỉ đọc tên hộp rồi tới nút
   (check || cancel).focus();
   return ctl.closed;
 }
@@ -178,8 +206,10 @@ export function field(label, input, { hint, control = input } = {}) {
   input.id ||= uid();
   const err = h('p', { class: 'field-error', id: `${input.id}-err`, hidden: true });
   const hintEl = hint && h('p', { class: 'hint', id: `${input.id}-hint` }, hint);
+  const note = control !== input && control.querySelector('.money-read'); // số tiền viết bằng chữ, hoặc cách gõ tắt
+  if (note) note.id = `${input.id}-read`;
   const describe = (bad) => {
-    const ids = [bad && err.id, hintEl && hintEl.id].filter(Boolean).join(' ');
+    const ids = [bad && err.id, hintEl && hintEl.id, note && note.id].filter(Boolean).join(' ');
     if (ids) input.setAttribute('aria-describedby', ids); else input.removeAttribute('aria-describedby');
   };
   describe(false);
@@ -262,7 +292,7 @@ export function moneyInput(value, { zero = false, empty = null, ...props } = {})
     const n = calcMoney(input.value);
     if (n && n * 1000 <= MAX_AMOUNT) set(n * 1000);
     input.focus();
-  }, 'zeros', { 'aria-label': t('Thêm ba số 0') });
+  }, 'zeros', { 'aria-label': `000, ${t('Thêm ba số 0')}` });
   // Bàn phím số của điện thoại thường không có dấu cộng.
   const plus = button('+', () => {
     if (/\d\s*$/.test(input.value) || calcMoney(input.value)) input.value = `${input.value.trim()}+`;

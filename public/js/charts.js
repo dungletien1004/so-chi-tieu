@@ -3,9 +3,9 @@ import { h, s } from './dom.js';
 import { compact } from './format.js';
 import { t } from './i18n.js';
 
-/** Tooltip nằm trong khung biểu đồ; là vùng status để đọc được khi dùng phím mũi tên. */
+/** Tooltip nằm trong khung biểu đồ; trình đọc màn hình đọc cùng nội dung qua aria-valuetext của biểu đồ. */
 function makeTip(wrap) {
-  const tip = h('div', { class: 'tip', role: 'status', hidden: true });
+  const tip = h('div', { class: 'tip', 'aria-hidden': 'true', hidden: true });
   wrap.append(tip);
   return {
     show(x, y, title, lines) {
@@ -29,6 +29,8 @@ document.addEventListener('pointerdown', (e) => {
   }
 });
 
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const c of charts) c.clear(); });
+
 /** Bảng số liệu tương đương biểu đồ. */
 export const dataTable = (caption, head, rows) =>
   h('details', { class: 'as-table' }, h('summary', {}, t('Xem dạng bảng')),
@@ -43,7 +45,8 @@ export const dataTable = (caption, head, rows) =>
  */
 export function columnChart({ label, data, panels, tick, faded, tipTitle, tipLines }) {
   const wrap = h('div', {
-    class: 'chart', tabindex: '0', role: 'group', 'aria-roledescription': t('biểu đồ'),
+    // Vai trò slider để trình đọc màn hình chuyển phím mũi tên cho biểu đồ và đọc từng cột đúng một lần.
+    class: 'chart', tabindex: '0', role: 'slider', 'aria-roledescription': t('biểu đồ'), 'aria-valuemin': '1', 'aria-valuemax': String(data.length),
     'aria-label': `${label}. ${t('Dùng phím mũi tên trái, phải để xem từng cột.')}`,
   });
   const LEFT = 52;
@@ -95,11 +98,17 @@ export function columnChart({ label, data, panels, tick, faded, tipTitle, tipLin
     if (at >= 0) select(at);
   }
 
+  function speak(i) {
+    wrap.setAttribute('aria-valuenow', String(i + 1));
+    wrap.setAttribute('aria-valuetext', `${tipTitle(data[i])}: ${tipLines(data[i]).map(([, name, value]) => `${name} ${value}`).join(', ')}`);
+  }
+  speak(data.length - 1);
   function select(i) {
     at = Math.max(0, Math.min(data.length - 1, i));
     const x = LEFT + geo.band * at;
     geo.cursor.setAttribute('x', x);
     tip.show(x + geo.band / 2, 44, tipTitle(data[at]), tipLines(data[at]));
+    speak(at);
   }
   const clear = () => { at = -1; geo?.cursor.setAttribute('x', -999); tip.hide(); };
   charts.add({ wrap, clear });
@@ -113,9 +122,9 @@ export function columnChart({ label, data, panels, tick, faded, tipTitle, tipLin
   wrap.addEventListener('pointerdown', follow);
   wrap.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') clear(); });
   wrap.addEventListener('blur', clear);
+  wrap.addEventListener('focus', () => { if (geo && at < 0 && wrap.matches(':focus-visible')) select(data.length - 1); });
   wrap.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') clear();
-    const to = { ArrowRight: at + 1, ArrowLeft: at < 0 ? data.length - 1 : at - 1, Home: 0, End: data.length - 1 }[e.key];
+    const to = { ArrowRight: at + 1, ArrowUp: at + 1, ArrowLeft: at < 0 ? data.length - 1 : at - 1, ArrowDown: at < 0 ? data.length - 1 : at - 1, Home: 0, End: data.length - 1 }[e.key];
     if (to === undefined || !geo) return;
     e.preventDefault();
     select(to);

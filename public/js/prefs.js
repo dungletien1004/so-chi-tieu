@@ -15,6 +15,9 @@ export function paintShell() {
   const lang = document.getElementById('lang');
   lang.textContent = LANGS[otherLang()];
   lang.lang = otherLang();
+  const add = document.getElementById('add-tx');
+  if (settings.hotkey === 'on') add.setAttribute('aria-keyshortcuts', 'N'); else add.removeAttribute('aria-keyshortcuts');
+  add.querySelector('kbd').hidden = settings.hotkey !== 'on';
 }
 
 /** Danh mục và ví mặc định viết bằng ngôn ngữ `lang`. */
@@ -42,10 +45,11 @@ export async function localizeDefaults() {
   if (purses.length === 1 && purses[0].name === from.purse && from.purse !== to.purse) await api.updateWallet(purses[0].id, { ...purses[0], name: to.purse });
 }
 
-export function applySettings({ lang, currency, theme, catOrder }) {
+export function applySettings({ lang, currency, theme, catOrder, hotkey }) {
   if (lang) setSetting('lang', lang);
   if (currency) setSetting('currency', currency);
   if (catOrder) setSetting('catOrder', catOrder);
+  if (hotkey) setSetting('hotkey', hotkey);
   if (theme) window.sctTheme.set(theme);
   paintShell();
   window.dispatchEvent(new Event('data-changed'));

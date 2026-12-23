@@ -75,7 +75,7 @@ function budgets(list, month, total) {
     const c = b.total ? { icon: '', name: t('Cả tháng') } : category(b.category_id);
     const st = budgetState(b.spent, b.monthly_limit);
     const left = b.monthly_limit - b.spent;
-    return h('li', {}, h('div', { class: 'split' }, h('span', {}, `${c.icon} ${c.name}`.trim()),
+    return h('li', {}, h('div', { class: 'split' }, h('span', {}, c.icon && h('span', { 'aria-hidden': 'true' }, `${c.icon} `), c.name),
       h('span', { class: `state ${st.key}` }, left < 0 ? t('Vượt {amount}', { amount: money(-left) }) : t('Còn {amount}', { amount: money(left) }))),
     progress(c.name, b.spent, b.monthly_limit, mark));
   }));

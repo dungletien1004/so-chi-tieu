@@ -182,7 +182,7 @@ async function save() {
     const fallback = {};
     for (const type of need) fallback[type] = await ensureOther(type);
     const work = toImport(s.rows, s.walletId, fallback);
-    done = await commit(api, s.walletId, work, (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') paint({ move: false }); });
+    done = await commit(api, s.walletId, work, (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') tellSaving(); });
     mine.fallback = fallback;
   } catch (e) {
     if (e.name !== 'ApiError') console.error(e);
@@ -440,11 +440,19 @@ async function reread(mapping) {
   await accept(await read({ ...s.options, savedMappings: undefined, mapping }));
 }
 
-const saving = () => {
+const savingBody = () => {
   const p = s.progress;
-  return h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), h('progress', p?.all ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
-    h('p', { class: 'hint', role: 'status' }, p?.all > 5000 ? t('{n} trên {all} khoản. Đừng đóng trang này.', { n: num(p.n), all: num(p.all) }) : t('Chờ một chút…')));
+  return [h('progress', p?.all ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
+    h('p', { class: 'hint', role: 'status' }, p?.all > 5000 ? t('{n} trên {all} khoản. Đừng đóng trang này.', { n: num(p.n), all: num(p.all) }) : t('Chờ một chút…'))];
 };
+const saving = () => h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), savingBody());
+/** Chỉ thay thanh và câu tiến độ: dựng lại cả bước thì tên bước bị đọc lại ở mỗi nhịp. */
+function tellSaving() {
+  const [bar, text] = savingBody();
+  root?.querySelector('.bank-wait progress')?.replaceWith(bar);
+  const say = root?.querySelector('.bank-wait [role=status]');
+  if (say && say.textContent !== text.textContent) say.textContent = text.textContent;
+}
 
 function done() {
   const b = s.batches.find((x) => x.id === s.last?.id);

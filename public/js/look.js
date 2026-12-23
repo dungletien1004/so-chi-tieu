@@ -17,7 +17,7 @@ export function lookPicker({ icon, color, emojis, ontouch = () => {} }) {
   custom.addEventListener('input', () => { ontouch(); mark(); paint(); });
 
   const glyph = h('input', { type: 'text', class: 'glyph', autocomplete: 'off', value: icon, 'aria-label': t('Emoji khác'), maxlength: 32 });
-  const picks = h('div', { class: 'emoji-grid' }, emojis.map((e) => button(e, () => { glyph.value = e; ontouch(); paint(); }, 'pick', { 'data-e': e })));
+  const picks = h('div', { class: 'emoji-grid', role: 'group', 'aria-label': t('Biểu tượng') }, emojis.map((e) => button(e, () => { glyph.value = e; ontouch(); paint(); }, 'pick', { 'data-e': e })));
   const face = h('span', { class: 'emoji big', 'aria-hidden': 'true' });
   function paint() {
     face.textContent = glyph.value.trim();

@@ -26,6 +26,8 @@ export const settings = {
   currency: CURRENCIES.includes(savedCurrency) ? savedCurrency : 'VND',
   /** Thứ tự danh mục khi chọn: 'often' (hay dùng trước) hoặc 'fixed'. */
   catOrder: savedOrder === 'fixed' ? 'fixed' : 'often',
+  /** Phím tắt một chữ (N). Tắt được, vì người ra lệnh bằng giọng nói hay gõ nhầm phím có thể bấm phải (WCAG 2.1.4). */
+  hotkey: readSetting('hotkey') === 'off' ? 'off' : 'on',
 };
 // Ghi lại ngay lựa chọn của lần đầu, để các lần sau không phải đoán lại.
 if (globalThis.document && !savedLang) writeSetting('lang', settings.lang);

@@ -10,7 +10,7 @@ import { closeSample } from './samplebook.js';
 import { settings } from './settings.js';
 import { changed, forget, runDue } from './store.js';
 import { openTxForm } from './txform.js';
-import { button, closeAllDialogs, confirmDialog, download, errorState, errorText, toast } from './ui.js';
+import { button, closeAllDialogs, confirmDialog, download, errorState, errorText, toast, wireToasts } from './ui.js';
 import { budgets } from './views/budgets.js';
 import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
@@ -62,6 +62,15 @@ const rowIndex = (el) => [...view.querySelectorAll('.tx')].indexOf(el?.closest('
 /** Trang giấy trống giữ sẵn chỗ cho nội dung trong lúc chờ. */
 const showBlank = () => view.replaceChildren(h('div', { class: 'paper blank', role: 'status' }, h('span', { class: 'sr' }, t('Đang mở…'))));
 
+/** Lỗi thay cho cả màn hình: câu báo lỗi là tiêu đề của trang, để có chỗ đặt tiêu điểm. */
+function screenError(...args) {
+  const el = errorState(...args);
+  const p = el.querySelector('.empty-title');
+  el.removeAttribute('role'); // tiêu điểm chuyển tới tiêu đề nên không cần vùng báo động đọc thêm lần nữa
+  p.replaceWith(h('h1', { class: p.className, tabindex: '-1' }, p.textContent));
+  return el;
+}
+
 async function show() {
   let { route, params } = parseHash();
   if (!VIEWS[route]) route = 'tong-quan';
@@ -82,7 +91,7 @@ async function show() {
   } catch (e) {
     if (signal.aborted) return;
     if (e.name !== 'ApiError') console.error(e);
-    node = errorState(e.name === 'ApiError' ? e : new Error(t('Màn hình này gặp lỗi. Hãy thử lại.')), () => show());
+    node = screenError(e.name === 'ApiError' ? e : new Error(t('Màn hình này gặp lỗi. Hãy thử lại.')), () => show());
   } finally {
     clearTimeout(slow);
   }
@@ -103,7 +112,7 @@ async function show() {
   bar.refresh();
   if (moved) {
     window.scrollTo(0, 0);
-    if (!first) view.querySelector('h1')?.focus({ preventScroll: true });
+    if (!first || node.matches('.empty')) view.querySelector('h1')?.focus({ preventScroll: true });
   } else {
     // Dựng lại cùng màn hình: giữ vị trí cuộn, trả tiêu điểm về chỗ cũ, rồi tới dòng kế, cuối cùng mới về tiêu đề.
     window.scrollTo(0, scroll);
@@ -131,6 +140,10 @@ async function bookChanged() {
 }
 
 function wire() {
+  wireToasts();
+  // Đang dùng bàn phím thì ô ngày hiện nguyên phần ngày, tháng, năm của trình duyệt để thấy đang sửa phần nào.
+  addEventListener('keydown', () => { document.documentElement.dataset.keys = ''; }, true);
+  addEventListener('pointerdown', () => { delete document.documentElement.dataset.keys; }, true);
   addEventListener('hashchange', () => { closeAllDialogs(); if (api) show(); });
   // Để ứng dụng mở qua đêm rồi quay lại thì đã sang ngày mới.
   document.addEventListener('visibilitychange', async () => { if (!document.hidden && api && await catchUp()) changed(); });
@@ -141,7 +154,7 @@ function wire() {
   document.getElementById('skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
   addEventListener('keydown', (e) => {
     if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-    if (e.target.closest?.('input,select,textarea,dialog')) return;
+    if (settings.hotkey !== 'on' || e.target.closest?.('input,select,textarea,dialog')) return;
     e.preventDefault();
     openTxForm();
   });
@@ -157,10 +170,16 @@ async function start(options) {
   view.setAttribute('aria-busy', 'true');
   // Nâng cấp một sổ lớn có thể mất vài giây: đừng để trang trắng.
   const slow = setTimeout(showBlank, 400);
+  // Phần trăm đổi liên tục nên chỉ đọc lên ở mỗi mốc 25%; nằm ngoài #view vì vùng đang bận không được đọc.
+  const say = h('p', { class: 'sr', role: 'status' });
+  main.prepend(say);
   try {
     const onprogress = (done, total) => {
       clearTimeout(slow);
-      view.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang nâng cấp sổ lên bản mới: {percent}. Đừng đóng trang này.', { percent: percent(done / total) })));
+      const text = (part) => t('Đang nâng cấp sổ lên bản mới: {percent}. Đừng đóng trang này.', { percent: percent(part) });
+      view.replaceChildren(h('p', { class: 'loading' }, text(done / total)));
+      const spoken = text(Math.floor((done / total) * 4) / 4);
+      if (say.textContent !== spoken) say.textContent = spoken;
     };
     if (await connect({ ...options, onprogress })) {
       await catchUp();
@@ -170,7 +189,7 @@ async function start(options) {
       return;
     }
     clearTimeout(slow);
-    view.replaceChildren(errorState(
+    view.replaceChildren(screenError(
       new Error(t('Không kết nối được với máy chủ. Kiểm tra cửa sổ đang chạy Sổ Chi Tiêu còn mở không, rồi thử lại.')), () => start(),
       button(t('Dùng sổ riêng trong trình duyệt'), () => confirmDialog({
         title: t('Chuyển sang sổ trong trình duyệt?'),
@@ -180,14 +199,15 @@ async function start(options) {
   } catch (e) {
     clearTimeout(slow);
     if (e.name !== 'ApiError') console.error(e);
-    view.replaceChildren(errorState(e, () => start(options),
+    view.replaceChildren(screenError(e, () => start(options),
       // Không nâng cấp được sổ bản cũ: cho người dùng lấy dữ liệu ra ngay.
       e.rescue && button(t('Tải dữ liệu cũ về máy'), async () => {
         try { download(await e.rescue(), `sochitieu-${today()}.json`); } catch (x) { console.error(x); toast(errorText(e), 'bad'); }
       })));
-  }
+  } finally { say.remove(); }
   view.removeAttribute('aria-busy');
   document.body.dataset.screen = 'error';
+  view.querySelector('h1').focus({ preventScroll: true });
 }
 
 /** Chỉ dùng ở chế độ trình duyệt; máy chủ cục bộ luôn sẵn file mới nên không cần cache. */

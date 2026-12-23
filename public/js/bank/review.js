@@ -77,7 +77,7 @@ export function review(s, on) {
         !isText && line(t('Tài khoản'), s.first.account),
         line(t('Khoảng ngày'), dates.length ? `${dateText(dates[0])} – ${dateText(dates.at(-1))}` : ''),
         line(t('Giao dịch'), num(rows.length)),
-        line(t('Ghi vào ví'), [`${wallet(s.walletId)?.icon ?? ''} ${wallet(s.walletId)?.name ?? ''} `, button(t('Đổi ví'), on.changeWallet, 'quiet mini', { id: 'bank-wallet' })])),
+        line(t('Ghi vào ví'), [h('span', { 'aria-hidden': 'true' }, `${wallet(s.walletId)?.icon ?? ''} `), `${wallet(s.walletId)?.name ?? ''} `, button(t('Đổi ví'), on.changeWallet, 'quiet mini', { id: 'bank-wallet' })])),
       edgeless && h('p', { class: 'hint' }, t('Nếu file thiếu giao dịch ở đầu hoặc cuối, ứng dụng không tự biết được. Hãy so khoảng ngày và số giao dịch với ứng dụng ngân hàng.')),
       result?.mapping.source === 'saved' && h('p', { class: 'hint' }, t('Đang dùng cách ghép cột bạn đã chọn lần trước.')),
       !isText && h('div', { class: 'actions start' }, button(t('Sửa cách ghép cột'), on.remap, 'quiet', { id: 'bank-remap' }))));
@@ -219,10 +219,12 @@ export function review(s, on) {
   }
   function details(r) {
     const x = r.tx;
+    const way = isText && typeSwitch(r.type, (type) => on.editMessage(r.i, { amount: Math.abs(x.amount) * (type === 'expense' ? -1 : 1), confidence: 'high' }));
+    if (way) for (const i of way.querySelectorAll('input')) i.id = `bank-way-${r.i}-${i.value}`; // đổi xong màn hình vẽ lại, có id mới trả được tiêu điểm
     return h('div', { class: 'bank-more', id: `bank-more-${r.i}` },
       isText && h('div', { class: 'bank-edit' },
         h('label', {}, h('span', {}, t('Ngày')), h('input', { type: 'date', id: `bank-date-${r.i}`, value: x.date, onchange: (e) => { if (isDate(e.target.value)) on.editMessage(r.i, { date: e.target.value, guessedDate: false }); } })),
-        h('div', { role: 'group', 'aria-label': t('Chiều tiền') }, typeSwitch(r.type, (type) => on.editMessage(r.i, { amount: Math.abs(x.amount) * (type === 'expense' ? -1 : 1), confidence: 'high' })))),
+        h('div', { role: 'group', 'aria-label': t('Chiều tiền') }, way)),
       h('dl', { class: 'facts' }, line(t('Nguyên văn'), h('span', { class: 'raw' }, isText ? x.text : x.rawDescription || t('(không có mô tả)'))), line(t('Người nhận/gửi'), x.counterparty), line(t('Mã giao dịch'), x.code),
         line(t('Giờ'), x.time), x.balance !== null && line(t('Số dư sau đó'), cash(x.balance)), x.row && line(t('Dòng trong file'), String(x.row))),
       r.pair && h('div', { class: 'actions start' }, button(r.merge ? t('Thôi, đây không phải chuyển khoản') : t('Đây là chuyển khoản giữa hai ví'), () => { r.merge = !r.merge; paint(); }, '', { id: `bank-merge-${r.i}` })));

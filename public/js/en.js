@@ -387,6 +387,7 @@ export default {
   '{count} khoản': '{count} entry|{count} entries', 'Từ {date}': 'From {date}',
   'Đến {date}': 'Until {date}', 'Xem': 'Show', 'Xem {count} khoản': 'Show {count} entry|Show {count} entries', 'Lọc': 'Filter', 'Tìm ghi chú': 'Search notes',
   'Đang lọc': 'Active filters', 'Chưa ghi khoản nào trong {month}.': 'Nothing recorded in {month} yet.', 'Xem mọi lúc': 'Show all time',
+  'Phím tắt N để ghi khoản mới': 'Press N to add an entry', 'Tắt đi nếu bạn hay bấm nhầm hoặc điều khiển máy bằng giọng nói.': 'Turn this off if you press it by accident or control your device by voice.',
   'Nhấn N trên bàn phím để ghi nhanh.': 'Press N on your keyboard to add an entry.', 'Không có khoản nào khớp.': 'No matching entries.',
   'Đang tìm trong: {range}.': 'Searching in: {range}.', 'Tìm trong mọi lúc': 'Search all time',
 

@@ -136,6 +136,9 @@ export async function categories(params, signal) {
     counts(list).then((map) => { for (const [c, el] of subs) el.textContent = [t('{count} khoản', { count: num(map.get(c.id)), n: map.get(c.id) }), c.hidden && t('đang ẩn')].filter(Boolean).join(', '); }, () => {});
   }
   paint();
+  const kinds = typeSwitch(tab, (v) => { tab = v; paint(); });
+  kinds.setAttribute('role', 'radiogroup');
+  kinds.setAttribute('aria-label', t('Loại'));
   return h('div', { class: 'narrow' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1' }, t('Danh mục', { n: 2 }))),
-    typeSwitch(tab, (v) => { tab = v; paint(); }), body);
+    kinds, body);
 }

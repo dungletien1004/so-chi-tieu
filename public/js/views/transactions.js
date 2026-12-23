@@ -3,6 +3,7 @@ import { h, icon } from '../dom.js';
 import { addMonths, isDate, money, monthOption, monthRange, num, shortDate, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { href } from '../nav.js';
+import { settings } from '../settings.js';
 import { MAX_PICK, pickBar } from '../bulk.js';
 import { categoriesOf, category, loadCategories, manyWallets, tryWallets, wallet } from '../store.js';
 import { openTxForm } from '../txform.js';
@@ -77,6 +78,7 @@ function pickFilter(current) {
     cat.replaceChildren(el);
   };
   const done = h('button', { type: 'submit', class: 'btn primary save' });
+  const say = h('p', { class: 'sr', role: 'status' }); // nút đổi chữ thì không tự được đọc lên
   let turn = 0;
   const wrong = () => !!(d.from && d.to && d.from > d.to);
   async function count() {
@@ -87,7 +89,9 @@ function pickFilter(current) {
     if (wrong()) return;
     const { page, ...filter } = d;
     const r = await api.transactions({ ...filter, limit: 1 }).catch(() => null);
-    if (mine === turn && r) done.textContent = t('Xem {count} khoản', { count: num(r.total), n: r.total });
+    if (mine !== turn || !r) return;
+    done.textContent = t('Xem {count} khoản', { count: num(r.total), n: r.total });
+    if (mine > 1) say.textContent = t('{count} khoản', { count: num(r.total), n: r.total });
   }
   range.addEventListener('change', () => {
     if (range.value !== 'custom') { Object.assign(d, presets()[range.value]); from.value = d.from; to.value = d.to; }
@@ -101,7 +105,7 @@ function pickFilter(current) {
   const ctl = openDialog({
     title: t('Lọc'), cls: 'small', light: true,
     body: h('form', { class: 'dialog-body', onsubmit: (e) => { e.preventDefault(); if (!wrong()) ctl.close(d); } },
-      field(t('Khoảng thời gian'), range).el, dates, field(t('Loại'), type).el, catField.el, purse && field(t('Ví', { n: 1 }), purse).el,
+      field(t('Khoảng thời gian'), range).el, dates, field(t('Loại'), type).el, catField.el, purse && field(t('Ví', { n: 1 }), purse).el, say,
       h('div', { class: 'actions sticky' }, button(t('Bỏ lọc'), () => ctl.close({ ...presets().month, ...PLAIN }), 'quiet'), done)),
   });
   range.focus();
@@ -200,18 +204,18 @@ export async function transactions(params, signal) {
   function paintChips() {
     const focused = document.activeElement?.closest?.('.filter-chips') && document.activeElement.id;
     const month = presetOf(f) === 'month';
-    const chip = (id, label, on, change, removable) => button([label, removable && icon('close')], set(change), 'chip',
+    const chip = (id, label, on, change, removable, glyph) => button([glyph && h('span', { 'aria-hidden': 'true' }, glyph), label, removable && icon('close')], set(change), 'chip',
       { id, ...(removable ? { 'aria-label': `${t('Bỏ lọc')}: ${label}` } : { 'aria-pressed': String(on) }) });
     const c = f.category_id && category(Number(f.category_id));
     const w = f.wallet_id && wallet(Number(f.wallet_id));
     head.replaceChildren(...[walletHead(f.wallet_id)].filter(Boolean));
     chips.replaceChildren(...[
       month ? chip('c-range', t('Tháng này'), true, () => presets().all) : chip('c-range', rangeText(f), true, () => presets().month, true),
-      w && chip('c-wallet', `${w.icon} ${w.name}`, true, () => ({ wallet_id: '' }), true),
+      w && chip('c-wallet', w.name, true, () => ({ wallet_id: '' }), true, w.icon),
       (f.type === 'transfer' || f.type === 'adjustment') && chip('c-type', typeNames()[f.type], true, () => ({ type: '' }), true),
       chip('c-out', t('Chi'), f.type === 'expense', () => ({ type: f.type === 'expense' ? '' : 'expense', category_id: '' })),
       chip('c-in', t('Thu'), f.type === 'income', () => ({ type: f.type === 'income' ? '' : 'income', category_id: '' })),
-      c && chip('c-cat', `${c.icon} ${c.name}`, true, () => ({ category_id: '' }), true),
+      c && chip('c-cat', c.name, true, () => ({ category_id: '' }), true, c.icon),
     ].filter(Boolean));
     if (focused) (document.getElementById(focused) || chips.firstChild).focus();
   }
@@ -249,7 +253,7 @@ export async function transactions(params, signal) {
     if (isPlain()) {
       return h('div', {}, emptyState(t('Chưa ghi khoản nào trong {month}.', { month: monthOption(Number(f.from.slice(5, 7))).replace(/^Tháng /, 'tháng\u00a0') }), null,
         button(t('Ghi khoản mới'), () => openTxForm(), 'primary'), button(t('Xem mọi lúc'), set(() => presets().all))),
-      h('p', { class: 'hint keys-only' }, t('Nhấn N trên bàn phím để ghi nhanh.')));
+      settings.hotkey === 'on' && h('p', { class: 'hint keys-only' }, t('Nhấn N trên bàn phím để ghi nhanh.')));
     }
     return emptyState(t('Không có khoản nào khớp.'), f.q && presetOf(f) !== 'all' ? t('Đang tìm trong: {range}.', { range: rangeText(f) }) : null,
       f.q && presetOf(f) !== 'all' && button(t('Tìm trong mọi lúc'), set(() => presets().all), 'primary'), button(t('Bỏ lọc'), reset));
