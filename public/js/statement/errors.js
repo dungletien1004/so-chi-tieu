@@ -6,7 +6,7 @@
  * PASSWORD_PROTECTED    XLSX đã mã hoá, hoặc ZIP đặt mật khẩu
  * LEGACY_XLS            .xls nhị phân (Excel 97-2003)
  * PDF                   file PDF
- * UNSUPPORTED_FORMAT    detail.kind: xlsb | ods | docx | zip | spreadsheetml | mhtml | image | unknown
+ * UNSUPPORTED_FORMAT    detail.kind: xlsb | ods | docx | zip | spreadsheetml | mhtml | image | text | unknown (text: chữ nhưng không thành bảng)
  * ZIP64                 ZIP64
  * NO_DEFLATE_RAW        trình duyệt không có DecompressionStream('deflate-raw')
  * NO_HTML_PARSER        môi trường không có DOMParser (ví dụ Web Worker)

@@ -3,11 +3,11 @@ import { parseStatement, StatementError } from '../statement/index.js';
 
 const breath = () => new Promise((ok) => setTimeout(ok, 30)); // để chỉ báo "đang đọc" kịp hiện ra
 
-/** Trả `{ done, cancel }`. Huỷ thì `done` bị từ chối bằng AbortError. */
-export function readStatement(bytes, options) {
+/** Trả `{ done, cancel }`. Huỷ thì `done` bị từ chối bằng AbortError. `onprogress(tỉ lệ 0..1)`. */
+export function readStatement(bytes, options, onprogress = () => {}) {
   let worker = null;
-  let stop;
-  const cancelled = new Promise((_, bad) => { stop = () => { worker?.terminate(); bad(new DOMException('cancelled', 'AbortError')); }; });
+  const ctl = new AbortController(); // luồng phụ thì tắt hẳn; luồng chính thì thư viện tự dừng ở nhịp nghỉ kế tiếp
+  const cancelled = new Promise((_, bad) => { ctl.signal.addEventListener('abort', () => { worker?.terminate(); bad(ctl.signal.reason); }); });
 
   const inWorker = () => new Promise((ok, bad) => {
     try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { ok(null); return; }
@@ -19,6 +19,7 @@ export function readStatement(bytes, options) {
     };
     worker.onmessage = ({ data }) => {
       if (data.ready) { ready = true; worker.postMessage({ bytes, options }); return; }
+      if (data.progress !== undefined) { if (!ctl.signal.aborted) onprogress(data.progress); return; }
       if (data.result) { ok(data.result); return; }
       const { code, detail, cause } = data.error;
       if (code === 'NO_HTML_PARSER') ok(null); else bad(new StatementError(code, detail, cause || undefined));
@@ -29,8 +30,8 @@ export function readStatement(bytes, options) {
       const result = await inWorker();
       if (result) return result;
       await breath();
-      return await parseStatement(bytes, options);
+      return await parseStatement(bytes, { ...options, signal: ctl.signal, onProgress: (n) => onprogress(n) });
     } finally { worker?.terminate(); }
   };
-  return { done: Promise.race([read(), cancelled]), cancel: () => stop() };
+  return { done: Promise.race([read(), cancelled]), cancel: () => ctl.abort() };
 }

@@ -1,0 +1,24 @@
+# Chạy test cho pull request, và được pages.yml gọi lại trước khi đăng.
+# Test không cần Chrome, lịch sử git hay cài gói. Các bài kiểm trên Chrome thật (*browser.mjs) chạy tay, xem CONTRIBUTING.md.
+name: Test
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm test

@@ -76,23 +76,17 @@ async function merge(c) {
 }
 
 async function remove(c, dialog) {
-  let use = null;
   const done = await confirmDialog({
     title: t('Xoá danh mục {name}?', { name: c.name }),
     message: h('p', {}, c.type === 'expense' ? t('Hạn mức của danh mục này (nếu có) cũng bị xoá theo.') : t('Không thể hoàn tác.')),
     confirmLabel: t('Xoá danh mục'),
-    action: async () => {
-      try { await api.deleteCategory(c.id); } catch (e) {
-        if (e.code === 'CONFLICT') use = await usage(c).catch(() => null);
-        throw e;
-      }
-    },
-    onError: (e) => {
-      const n = use && use.live + use.pending;
-      if (e.code !== 'CONFLICT' || !use || (!n && !use.rules)) return null;
+    action: () => api.deleteCategory(c.id),
+    onError: ({ reason, detail }) => {
+      if (!['HAS_TRANSACTIONS', 'HAS_RECURRING'].includes(reason)) return null;
+      const n = reason === 'HAS_TRANSACTIONS' ? detail.count : 0;
       return [n ? t('Chưa xoá được vì “{name}” còn {entries}. Gộp vào danh mục khác thì các khoản đó được giữ lại.', { name: c.name, entries: entries(n) })
-        : t('Chưa xoá được vì “{name}” đang được {n} khoản định kỳ dùng.', { name: c.name, n: use.rules }), ' ',
-      n ? use.live > 0 && h('a', { href: href('giao-dich', { all: 1, category_id: c.id }) }, t('Xem các giao dịch này')) : h('a', { href: '#/dinh-ky' }, t('Xem khoản định kỳ')), ' ',
+        : t('Chưa xoá được vì “{name}” đang được {n} khoản định kỳ dùng.', { name: c.name, n: detail.count }), ' ',
+      n ? n > detail.pending && h('a', { href: href('giao-dich', { all: 1, category_id: c.id }) }, t('Xem các giao dịch này')) : h('a', { href: '#/dinh-ky' }, t('Xem khoản định kỳ')), ' ',
       categoriesOf(c.type).length > 1 && button(t('Gộp vào danh mục khác'), async (ev) => { ev.target.closest('dialog').close(); if (await merge(c)) dialog().close(); }, 'slim')].filter(Boolean);
     },
   });

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createLocalApi } from '../public/js/api-local.js';
 import { newUid } from '../public/js/core.js';
-import { upgradeFromV1, addImportKey } from '../public/js/migrate.js';
+import { addImportKey, packKeys, upgradeFromV1 } from '../public/js/migrate.js';
 import * as browser from '../public/js/schedule.js';
 import { createApp } from '../server/app.js';
 import { openDb } from '../server/db.js';
@@ -117,7 +117,7 @@ test('nâng cấp hỏng ở bất kỳ bước nào thì sổ bản 1 còn nguy
   assert.ok(failed >= 10);
   // Ghi trả về thành công nhưng nội dung sai cũng phải bị phát hiện.
   const store = memStore(v1());
-  await assert.rejects(store.tx('readwrite', (db) => upgradeFromV1({ ...db, put: (n, x) => db.put(n, n === 'transactions' && x.id === 7 ? { ...x, amount: 1 } : x) })), /không khớp/);
+  await assert.rejects(store.tx('readwrite', (db) => upgradeFromV1({ ...db, putMany: (n, rows) => db.putMany(n, rows.map((x) => (x.id === 7 ? { ...x, amount: 1 } : x))) })), /không khớp/);
   assert.equal((await store.tx('readonly', (db) => db.get('transactions', 7))).amount, 45000);
 });
 
@@ -128,11 +128,22 @@ test('từ bản 2 lên 3: chỉ thêm import_key null; hỏng giữa chừng th
   const before = { ...tables, transactions: tables.transactions.map(({ import_key, ...x }, i) => ({ ...x, deleted_at: i ? null : stamp, pending: i === 1 })) };
   for (const broken of [true, false]) {
     const store = memStore(before);
-    const run = store.tx('readwrite', (db) => addImportKey(broken ? { ...db, put: async (n, x) => { if (x.id === 9) throw new Error('hỏng'); return db.put(n, x); } } : db));
+    const run = store.tx('readwrite', (db) => addImportKey(broken ? { ...db, putMany: async (n, rows) => { await db.putMany(n, rows.slice(0, 2)); throw new Error('hỏng'); } } : db));
     if (broken) await assert.rejects(run, /hỏng/); else await run;
     const after = await store.tx('readonly', (db) => db.all('transactions'));
     assert.deepEqual(after, broken ? before.transactions : before.transactions.map((x) => ({ ...x, import_key: null })));
   }
+});
+
+test('từ bản 3, 4 lên 5: gom khoá sao kê thành gói, không mất khoá nào', async () => {
+  const import_keys = Array.from({ length: 12_001 }, (_, i) => ({ key: `k${String(i).padStart(6, '0')}`, created_at: stamp }));
+  const store = memStore({ import_keys, meta: [{ key: 'seeded' }] });
+  await assert.rejects(store.tx('readwrite', (db) => packKeys({ ...db, add: async (n, x) => db.add(n, { keys: x.keys.slice(1) }) })), /không khớp/);
+  await store.tx('readwrite', (db) => packKeys(db));
+  const api = createLocalApi(store);
+  await api.init();
+  assert.deepEqual(JSON.parse(await (await api.backup()).text()).import_keys, import_keys);
+  assert.deepEqual((await api.checkImport(['k000000', 'k012000', 'k012001'])).existing, ['k000000', 'k012000']);
 });
 
 test('sổ bản 1 trống', async () => {

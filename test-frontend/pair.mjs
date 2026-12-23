@@ -30,7 +30,7 @@ export async function outcome(fn) {
     return comparable(await plain(await fn()));
   } catch (e) {
     if (!e.code || typeof e.status !== 'number') throw e;
-    return { status: e.status, code: e.code, fields: e.fields && Object.keys(e.fields) };
+    return comparable({ status: e.status, code: e.code, fields: e.fields && Object.keys(e.fields), reason: e.reason, detail: e.detail });
   }
 }
 
@@ -95,9 +95,16 @@ export async function startPair(t, { now = START } = {}) {
     async bad(label, fields, fn) { return pair.fails(label, { status: 400, code: 'VALIDATION', fields }, fn); },
     async missing(label, fn) { return pair.fails(label, { status: 404, code: 'NOT_FOUND', fields: null }, fn); },
     async clash(label, fn) { return pair.fails(label, { status: 409, code: 'CONFLICT', fields: null }, fn); },
+    /** Lỗi phải có đúng lý do này, giống nhau ở hai bên. Trả `detail`. */
+    async reason(label, want, fn) {
+      const got = await pair.same(label, fn);
+      assert.equal(got.reason, want, label);
+      return got.detail;
+    },
     async fails(label, want, fn) {
       const { exported_at: _, ...before } = await pair.sameState(label);
-      const got = await pair.same(label, fn);
+      const { reason, detail, ...got } = await pair.same(label, fn);
+      if (want.status === 409) assert.ok(reason, `${label}: 409 phải có reason`);
       if (want.fields) got.fields.sort();
       assert.deepEqual(got, { ...want, fields: want.fields && [...want.fields].sort() }, label);
       const { exported_at: __, ...after } = (await states())[0];

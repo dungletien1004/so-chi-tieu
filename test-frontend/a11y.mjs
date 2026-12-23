@@ -87,7 +87,7 @@ export function contrast() {
 }
 
 /** Lỗi cấu trúc: id trùng, vùng tương tác lồng nhau, tham chiếu gãy, tên khác chữ nhìn thấy, lang sai, tabindex dương, thiếu h1. */
-export function structure() {
+export function structure({ loading = false } = {}) {
   const out = [];
   const tag = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}.${el.getAttribute('class') ?? ''} “${el.textContent.trim().slice(0, 30)}”`;
   const ids = new Map();
@@ -111,9 +111,9 @@ export function structure() {
   }
   for (const el of document.querySelectorAll('[role=radiogroup],[role=group],[role=region],[role=toolbar],[role=slider],nav,dialog')) if (!el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby')) out.push(`nhóm không tên: ${tag(el)}`);
   for (const el of document.querySelectorAll('input[type=radio]')) if (el.checkVisibility() && !el.closest('fieldset,[role=radiogroup],[role=group]')) out.push(`nút chọn không thuộc nhóm có tên: ${tag(el.parentElement)}`);
-  if (document.querySelectorAll('h1').length !== 1) out.push(`có ${document.querySelectorAll('h1').length} thẻ h1`);
+  if (!loading && document.querySelectorAll('h1').length !== 1) out.push(`có ${document.querySelectorAll('h1').length} thẻ h1`);
   let last = 0;
-  for (const el of document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(h2,h3,h4)' : ':is(#view,#main) :is(h1,h2,h3,h4)')) {
+  for (const el of document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(h2,h3,h4)' : 'main :is(h1,h2,h3,h4)')) {
     if (!el.checkVisibility()) continue;
     const level = Number(el.tagName[1]);
     if (last && level > last + 1) out.push(`nhảy cấp tiêu đề h${last} → h${level}: ${tag(el)}`);
@@ -141,10 +141,10 @@ export function reflow() {
   const out = [];
   const html = document.documentElement;
   if (html.scrollWidth > html.clientWidth) {
-    const wide = [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > html.clientWidth + 1 && !e.closest('#nav,.table-scroll,.filter-chips,.suggest.row,.sample')).slice(0, 3);
-    out.push(`trang tràn ngang ${html.scrollWidth} > ${html.clientWidth}: ${wide.map((e) => `${e.tagName}.${e.getAttribute('class')}`).join(', ')}`);
+    const wide = [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > html.clientWidth + 1 && !e.closest('#nav,.table-scroll,.filter-chips,.suggest.row,.sample')).slice(0, 12);
+    out.push(`trang tràn ngang ${html.scrollWidth} > ${html.clientWidth}: ${wide.map((e) => `${e.tagName}.${e.getAttribute('class')} ${Math.round(e.getBoundingClientRect().left)}–${Math.round(e.getBoundingClientRect().right)}`).join(', ')}`);
   }
-  const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('#view');
+  const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('#view') ?? document.body;
   if (root.matches('dialog') && root.scrollWidth > root.clientWidth + 1) out.push(`hộp thoại tràn ngang ${root.scrollWidth} > ${root.clientWidth}`);
   const boxes = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -196,7 +196,7 @@ export async function names(page, lang) {
   for (const n of await axTree(page)) {
     if (CONTROLS.includes(n.role) && !n.name) out.push(`không có tên: ${n.role} (node ${n.dom})`);
     // Chữ có dấu tiếng Việt lọt vào bản tiếng Anh; tên ngôn ngữ "Tiếng Việt" thì đúng là phải để nguyên.
-    if (lang === 'en' && !own(n) && /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(`${n.name} ${n.description}`.replaceAll('Sổ Chi Tiêu', '')) && !/Tiếng Việt$/.test(n.name)) out.push(`còn tiếng Việt trong bản tiếng Anh: ${n.role} “${n.name.slice(0, 60)}”`);
+    if (lang === 'en' && !own(n) && /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(`${n.name} ${n.description}`.replaceAll('Sổ Chi Tiêu', '').replaceAll('Vietnamese đồng', '')) && !/Tiếng Việt$/.test(n.name)) out.push(`còn tiếng Việt trong bản tiếng Anh: ${n.role} “${n.name.slice(0, 60)}”`);
     if (CONTROLS.includes(n.role) && /[\p{Ll}%₫][\p{Lu}](?=\p{Ll})/u.test(n.name.replace(/MoMo|TPBank|VPBank|VietinBank|BoB/g, ''))) out.push(`chữ dính nhau trong tên: ${n.role} “${n.name.slice(0, 80)}”`);
     if (CONTROLS.includes(n.role) && n.role !== 'combobox' && n.role !== 'listbox' && !own(n) && /\p{Extended_Pictographic}/u.test(n.name.replace(/[0-9#*©®]/g, ''))) out.push(`emoji trong tên: ${n.role} “${n.name.slice(0, 60)}”`);
   }

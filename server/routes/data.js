@@ -2,7 +2,7 @@ import { BACKUP_VERSION, checkBackup } from '../backup.js';
 import { parseCsv, stringifyCsv, unescapeFormula } from '../csv.js';
 import { today } from '../dates.js';
 import { inTransaction } from '../db.js';
-import { invalid } from '../errors.js';
+import { invalidField } from '../errors.js';
 import { defaultWallet, findAll, importKeys, inserter, LIVE, nextSortOrder, nowIso } from '../records.js';
 import { checkTransactionBase, cleanName, MAX_NAME, queryDateRange, requireObject, throwIfInvalid } from '../validate.js';
 import { getTotalLimit, setTotalLimit } from './budgets.js';
@@ -54,12 +54,12 @@ function checkNames({ type, category, wallet, toWallet }) {
 
 function importCsv({ db, body }) {
   const { csv } = requireObject(body);
-  if (typeof csv !== 'string' || !csv.trim()) throw invalid({ csv: 'Thiếu nội dung CSV.' });
+  if (typeof csv !== 'string' || !csv.trim()) throw invalidField('csv', 'Thiếu nội dung CSV.', 'CSV_EMPTY');
 
   const [header, ...records] = parseCsv(csv);
   const names = (header?.cells ?? []).map((c) => c.trim().toLowerCase());
   if (!header || header.error || REQUIRED_COLUMNS.some((c) => !names.includes(c))) {
-    throw invalid({ csv: `Dòng tiêu đề phải có các cột: ${REQUIRED_COLUMNS.join(',')} (thêm được note,wallet,to_wallet).` });
+    throw invalidField('csv', `Dòng tiêu đề phải có các cột: ${REQUIRED_COLUMNS.join(',')} (thêm được note,wallet,to_wallet).`, 'CSV_BAD_HEADER');
   }
   const column = Object.fromEntries(CSV_COLUMNS.map((c) => [c, names.indexOf(c)]));
 

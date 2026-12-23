@@ -3,12 +3,20 @@
 import { ApiError } from './errors.js';
 import { MAX_AMOUNT, addMonths, daysBetween, isDate, isMonth, monthRange, num, thisMonth } from './format.js';
 import { t } from './i18n.js';
+import { fieldText, reasonText } from './reasons.js';
 
 export const invalid = (fields) =>
   new ApiError(t('Dữ liệu chưa hợp lệ. Kiểm tra lại các ô đã nhập.'), { status: 400, code: 'VALIDATION', fields });
 export const notFound = () =>
   new ApiError(t('Mục này không còn nữa. Tải lại trang để xem dữ liệu mới nhất.'), { status: 404, code: 'NOT_FOUND' });
-export const conflict = (message) => new ApiError(message, { status: 409, code: 'CONFLICT' });
+export const conflict = (reason, detail) => new ApiError(reasonText(reason, detail), { status: 409, code: 'CONFLICT', reason, detail });
+/** Lỗi ở đúng một ô, có lý do riêng. */
+export function invalidField(name, reason) {
+  const e = invalid({ [name]: fieldText(reason) });
+  e.reason = reason;
+  return e;
+}
+const invalidMany = (reason, count, fields) => new ApiError(reasonText(reason, { count }), { status: 400, code: 'VALIDATION', fields, reason, detail: { count } });
 export function throwIfInvalid(fields) {
   if (Object.keys(fields).length) throw invalid(fields);
 }
@@ -267,12 +275,12 @@ export function checkRecurring(input, refs, current) {
   return { value, fields };
 }
 
-/** resume_from chỉ có nghĩa khi sửa một quy tắc và sau yêu cầu này quy tắc đang chạy. */
-export function checkResume(resumeFrom, { value, fields }, current) {
+/** resume_from chỉ có nghĩa khi sau yêu cầu này quy tắc đang chạy. */
+export function checkResume(resumeFrom, { value, fields }) {
   if (resumeFrom === undefined) return;
   if (!isDate(resumeFrom)) fields.resume_from = dateError(resumeFrom);
-  else if (!fields.active && !(current && value.active)) {
-    fields.resume_from = t('Chỉ dùng được khi sửa một khoản định kỳ đang chạy hoặc bật lại nó.');
+  else if (!fields.active && !value.active) {
+    fields.resume_from = t('Chỉ dùng được khi khoản định kỳ đang chạy.');
   }
 }
 
@@ -281,8 +289,8 @@ export function checkToday(today) {
   throwIfInvalid(error ? { today: error } : {});
 }
 
-const MAX_BULK = 1000;
-const BULK_ACTIONS = ['delete', 'set_category', 'set_wallet'];
+const MAX_BULK = 100_000;
+const BULK_ACTIONS = ['delete', 'restore', 'set_category', 'set_wallet'];
 /** Bước kiểm tra chỉ dựa vào yêu cầu, trước khi tra từng giao dịch. */
 export function checkBulk(body, { findCategory, hasWallet }) {
   const { ids, action, category_id, wallet_id } = requireObject(body);
@@ -294,11 +302,12 @@ export function checkBulk(body, { findCategory, hasWallet }) {
   const category = action === 'set_category' && isId(category_id) ? findCategory(category_id) : undefined;
   if (action === 'set_category' && !category) fields.category_id = t('Chọn danh mục.');
   if (action === 'set_wallet' && !(isId(wallet_id) && hasWallet(wallet_id))) fields.wallet_id = t('Chọn ví.');
+  const skipMissing = flag(body, 'skip_missing', false, fields);
   throwIfInvalid(fields);
-  return { ids: [...new Set(ids)], action, category, wallet_id };
+  return { ids: [...new Set(ids)], action, category, wallet_id, skipMissing };
 }
 
-const MAX_IMPORT = 5000;
+const MAX_IMPORT = 100_000;
 const isBatch = (list) => Array.isArray(list) && list.length >= 1 && list.length <= MAX_IMPORT;
 
 export function checkImportKeys(body) {
@@ -309,15 +318,18 @@ export function checkImportKeys(body) {
   return keys;
 }
 
-/** Lô giao dịch đọc từ sao kê: một mục sai thì không nhập gì. */
-export function checkImportItems(body, refs) {
-  const { items } = requireObject(body);
+/**
+ * Lô giao dịch đọc từ sao kê: một mục sai thì không nhập gì.
+ * @param wire  chuyển từng mục như khi gửi qua JSON
+ * @param pause (số mục đã xét) được chờ sau mỗi nhóm, để lô lớn không làm đứng giao diện
+ */
+export async function checkImportItems({ items, force: again }, refs, { wire, pause }) {
   const invalidInput = {};
-  const force = flag(body, 'force', false, invalidInput);
+  const force = flag({ force: again }, 'force', false, invalidInput);
   if (!isBatch(items)) invalidInput.items = t('Chọn từ 1 đến {max} giao dịch.', { max: num(MAX_IMPORT) });
   throwIfInvalid(invalidInput);
   const errors = [];
-  const values = items.map((item, i) => {
+  const check = (item, i) => {
     if (!isObject(item)) {
       errors.push([`items[${i}]`, t('Giá trị chưa hợp lệ.')]);
       return undefined;
@@ -326,10 +338,14 @@ export function checkImportItems(body, refs) {
     if (value.import_key === null) fields.import_key = t('Thiếu khoá chống trùng.');
     for (const [name, message] of Object.entries(fields)) errors.push([`items[${i}].${name}`, message]);
     return value;
-  });
+  };
+  const values = [];
+  for (let i = 0; i < items.length; i++) {
+    if (i && i % 2000 === 0) await pause(i);
+    values.push(check(wire(items[i]), i));
+  }
   if (errors.length) {
-    throw new ApiError(t('Có {n} lỗi; chưa nhập giao dịch nào.', { n: errors.length }),
-      { status: 400, code: 'VALIDATION', fields: Object.fromEntries(errors.slice(0, MAX_REPORTED)) });
+    throw invalidMany('ITEMS_INVALID', errors.length, Object.fromEntries(errors.slice(0, MAX_REPORTED)));
   }
   return { values, force };
 }
@@ -609,11 +625,11 @@ function nameErrors({ type, category, wallet, toWallet }) {
 
 /** Đọc nội dung CSV thành các dòng hợp lệ và danh sách lỗi theo dòng. `defaultName`: ví dùng khi ô ví trống. */
 export function readImport(csv, defaultName) {
-  if (typeof csv !== 'string' || !csv.trim()) throw invalid({ csv: t('File trống.') });
+  if (typeof csv !== 'string' || !csv.trim()) throw invalidField('csv', 'CSV_EMPTY');
   const [head, ...records] = parseCsv(csv);
   const names = (head?.cells ?? []).map((c) => c.trim().toLowerCase());
   if (!head || head.error || REQUIRED_COLUMNS.some((c) => !names.includes(c))) {
-    throw invalid({ csv: t('Dòng đầu của file phải có các cột: date,type,category,amount,note.') });
+    throw invalidField('csv', 'CSV_BAD_HEADER');
   }
   const valid = [];
   const errors = [];
@@ -666,7 +682,7 @@ export const looksLikeBackup = (data) =>
  */
 export function checkBackup(data) {
   const { version } = requireObject(data);
-  if (version !== 1 && version !== 2) throw invalid({ version: t('File này thuộc phiên bản chưa được hỗ trợ.') });
+  if (version !== 1 && version !== 2) throw invalidField('version', 'BACKUP_VERSION');
   const isV1 = version === 1;
   const missing = {};
   for (const key of LISTS[version]) if (!Array.isArray(data[key])) missing[key] = t('File sao lưu thiếu một phần dữ liệu.');
@@ -807,7 +823,7 @@ export function checkBackup(data) {
   });
 
   if (count) {
-    throw new ApiError(t('Bản sao lưu có {n} lỗi; dữ liệu hiện tại được giữ nguyên.', { n: count }), { status: 400, code: 'VALIDATION', fields });
+    throw invalidMany('BACKUP_INVALID', count, fields);
   }
   // Khoá của giao dịch luôn phải được ghi nhớ, dù file cũ không có danh sách này hay danh sách bị thiếu.
   for (const x of transactions.list) {

@@ -1,5 +1,5 @@
 import { inTransaction } from '../db.js';
-import { conflict, invalid, notFound } from '../errors.js';
+import { conflict, invalid, invalidField, notFound } from '../errors.js';
 import { applyOrder, findAll, findById, inserter, nextSortOrder, nowIso, updateById } from '../records.js';
 import { checkCategory, isId, isType, orderError, requireObject, throwIfInvalid } from '../validate.js';
 
@@ -11,7 +11,7 @@ export function requireCategory(db, id) {
 
 function assertUnique(db, name, type, exceptId = 0) {
   if (db.prepare('SELECT 1 FROM categories WHERE name = ? AND type = ? AND id <> ?').get(name, type, exceptId)) {
-    throw conflict(`Danh mục "${name}" đã tồn tại.`);
+    throw conflict(`Danh mục "${name}" đã tồn tại.`, 'NAME_TAKEN', { entity: 'category', name });
   }
 }
 
@@ -60,9 +60,9 @@ function merge({ db, id, body }) {
   const source = requireCategory(db, id);
   const intoId = requireObject(body).into_id;
   const target = isId(intoId) ? findById(db, 'categories', intoId) : undefined;
-  if (!target) throw invalid({ into_id: 'Danh mục đích không tồn tại.' });
-  if (target.id === id) throw invalid({ into_id: 'Danh mục đích phải khác danh mục nguồn.' });
-  if (target.type !== source.type) throw invalid({ into_id: 'Hai danh mục phải cùng loại thu/chi.' });
+  if (!target) throw invalidField('into_id', 'Danh mục đích không tồn tại.', 'INTO_NOT_FOUND');
+  if (target.id === id) throw invalidField('into_id', 'Danh mục đích phải khác danh mục nguồn.', 'INTO_SAME');
+  if (target.type !== source.type) throw invalidField('into_id', 'Hai danh mục phải cùng loại thu/chi.', 'INTO_TYPE_MISMATCH');
   const moved = inTransaction(db, () => {
     const now = nowIso();
     const move = (table) => Number(db.prepare(
@@ -79,9 +79,12 @@ function remove({ db, id }) {
   requireCategory(db, id);
   const count = (sql) => db.prepare(`SELECT COUNT(*) AS n FROM ${sql}`).get(id).n;
   const transactions = count('transactions WHERE category_id = ? AND deleted_at IS NULL');
-  if (transactions > 0) throw conflict(`Không thể xoá: danh mục còn ${transactions} giao dịch.`);
+  if (transactions > 0) {
+    const pending = count('transactions WHERE category_id = ? AND deleted_at IS NULL AND pending = 1');
+    throw conflict(`Không thể xoá: danh mục còn ${transactions} giao dịch.`, 'HAS_TRANSACTIONS', { entity: 'category', count: transactions, pending });
+  }
   const rules = count('recurring WHERE category_id = ?');
-  if (rules > 0) throw conflict(`Không thể xoá: danh mục đang được ${rules} khoản định kỳ sử dụng.`);
+  if (rules > 0) throw conflict(`Không thể xoá: danh mục đang được ${rules} khoản định kỳ sử dụng.`, 'HAS_RECURRING', { entity: 'category', count: rules });
   inTransaction(db, () => {
     // Đến đây chỉ còn giao dịch trong thùng rác.
     db.prepare('DELETE FROM transactions WHERE category_id = ?').run(id);

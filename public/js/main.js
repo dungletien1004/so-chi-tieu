@@ -60,7 +60,10 @@ function placeBar(screen) {
 const rowIndex = (el) => [...view.querySelectorAll('.tx')].indexOf(el?.closest('.tx'));
 
 /** Trang giấy trống giữ sẵn chỗ cho nội dung trong lúc chờ. */
-const showBlank = () => view.replaceChildren(h('div', { class: 'paper blank', role: 'status' }, h('span', { class: 'sr' }, t('Đang mở…'))));
+const showBlank = () => { view.replaceChildren(h('div', { class: 'paper blank' })); say.textContent = t('Đang mở…'); };
+/** Câu báo đang tải cho trình đọc màn hình; nằm ngoài #view vì vùng đang bận (aria-busy) không được đọc. */
+const say = h('p', { class: 'sr', role: 'status' });
+main.prepend(say);
 
 /** Lỗi thay cho cả màn hình: câu báo lỗi là tiêu đề của trang, để có chỗ đặt tiêu điểm. */
 function screenError(...args) {
@@ -107,6 +110,7 @@ async function show() {
   document.body.dataset.screen = screen;
   view.replaceChildren(node);
   view.removeAttribute('aria-busy');
+  say.textContent = '';
   current = screen;
   placeBar(screen);
   bar.refresh();
@@ -170,14 +174,12 @@ async function start(options) {
   view.setAttribute('aria-busy', 'true');
   // Nâng cấp một sổ lớn có thể mất vài giây: đừng để trang trắng.
   const slow = setTimeout(showBlank, 400);
-  // Phần trăm đổi liên tục nên chỉ đọc lên ở mỗi mốc 25%; nằm ngoài #view vì vùng đang bận không được đọc.
-  const say = h('p', { class: 'sr', role: 'status' });
-  main.prepend(say);
   try {
     const onprogress = (done, total) => {
       clearTimeout(slow);
       const text = (part) => t('Đang nâng cấp sổ lên bản mới: {percent}. Đừng đóng trang này.', { percent: percent(part) });
       view.replaceChildren(h('p', { class: 'loading' }, text(done / total)));
+      // Phần trăm đổi liên tục nên chỉ đọc lên ở mỗi mốc 25%.
       const spoken = text(Math.floor((done / total) * 4) / 4);
       if (say.textContent !== spoken) say.textContent = spoken;
     };
@@ -204,7 +206,8 @@ async function start(options) {
       e.rescue && button(t('Tải dữ liệu cũ về máy'), async () => {
         try { download(await e.rescue(), `sochitieu-${today()}.json`); } catch (x) { console.error(x); toast(errorText(e), 'bad'); }
       })));
-  } finally { say.remove(); }
+  }
+  say.textContent = '';
   view.removeAttribute('aria-busy');
   document.body.dataset.screen = 'error';
   view.querySelector('h1').focus({ preventScroll: true });

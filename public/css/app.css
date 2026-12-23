@@ -720,7 +720,6 @@ body[data-screen='welcome'] main { padding: 0 0 2rem; }
   .picking { padding-bottom: 3rem; }
   body:has(.pickbar) #toasts { bottom: calc(7.5rem + env(safe-area-inset-bottom)); }
   .col-a, .col-b, .col-c { display: contents; }
-  .c-year { order: 1; }
   .quick { margin-bottom: .75rem; }
   .quick > .hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   body[data-screen='giao-dich'] #quick-slot { display: none; }

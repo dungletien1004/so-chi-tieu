@@ -73,30 +73,17 @@ async function setArchived(w, archived) {
   return true;
 }
 
-/** Vì sao chưa xoá được: đếm lại cho đúng, vì máy chủ chỉ trả một câu tiếng Việt. */
-async function whyKept(w) {
-  const [tx, pending, rules] = await Promise.all([api.transactions({ wallet_id: w.id, limit: 1 }), api.pendingTransactions(), api.recurring()]);
-  const uses = (x) => x.wallet_id === w.id || x.to_wallet_id === w.id;
-  return { live: tx.total, pending: pending.filter(uses).length, rules: rules.filter(uses).length };
-}
 async function removeWallet(w) {
-  let why = null;
   const done = await confirmDialog({
     title: t('Xoá ví {name}?', { name: w.name }), confirmLabel: t('Xoá ví'),
     message: h('p', {}, t('Chỉ xoá được ví không có giao dịch nào. Các khoản của ví này trong thùng rác sẽ bị xoá hẳn. Không hoàn tác được.')),
-    action: async () => {
-      try { await api.deleteWallet(w.id); } catch (e) {
-        if (e.code === 'CONFLICT') why = await whyKept(w).catch(() => null);
-        throw e;
-      }
-    },
-    onError: (e) => {
-      if (e.code !== 'CONFLICT' || !why) return null;
-      const { live, pending, rules } = why;
-      const n = live + pending;
-      if (!n && !rules) return null;
+    action: () => api.deleteWallet(w.id),
+    onError: ({ reason, detail }) => {
+      if (!['HAS_TRANSACTIONS', 'HAS_RECURRING'].includes(reason)) return null;
+      const n = reason === 'HAS_TRANSACTIONS' ? detail.count : 0;
+      const live = n > detail.pending;
       return [n ? t('Chưa xoá được vì “{name}” còn {count} giao dịch. Bạn có thể lưu trữ ví: ví ẩn đi, số liệu cũ vẫn đúng.', { name: w.name, count: num(n), n })
-        : t('Chưa xoá được vì “{name}” đang được {n} khoản định kỳ dùng. Đổi ví hoặc xoá khoản định kỳ đó trước.', { name: w.name, n: rules }), ' ',
+        : t('Chưa xoá được vì “{name}” đang được {n} khoản định kỳ dùng. Đổi ví hoặc xoá khoản định kỳ đó trước.', { name: w.name, n: detail.count }), ' ',
       h('a', { href: n ? (live ? href('giao-dich', { all: 1, wallet_id: w.id }) : '#/dinh-ky') : '#/dinh-ky' }, n && live ? t('Xem các giao dịch này') : t('Xem khoản định kỳ'))];
     },
   });

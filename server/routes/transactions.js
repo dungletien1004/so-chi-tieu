@@ -1,6 +1,6 @@
 import { foldText, inTransaction } from '../db.js';
-import { conflict, invalid, notFound } from '../errors.js';
-import { findAll, findById, importKeys, inserter, LIVE, nowIso, updateById } from '../records.js';
+import { conflict, invalid, invalidField, notFound } from '../errors.js';
+import { findAll, findById, finder, importKeys, inserter, LIVE, nowIso, updateById } from '../records.js';
 import {
   checkTransaction, ENTRY_TYPES, entryAmountError, flag, isId, isObject, MAX_IMPORT_KEY, parseImportKey,
   queryDateRange, queryInt, requireObject, throwIfInvalid,
@@ -8,10 +8,10 @@ import {
 import { isDate } from '../dates.js';
 import { linkRefs } from './wallets.js';
 
-const MAX_BULK = 1000;
-const MAX_IMPORT = 5000;
+const MAX_BULK = 100_000;
+const MAX_IMPORT = 100_000;
 const MAX_REPORTED_ERRORS = 20;
-const BULK_ACTIONS = ['delete', 'set_category', 'set_wallet'];
+const BULK_ACTIONS = ['delete', 'restore', 'set_category', 'set_wallet'];
 
 /** Mọi nơi ngoài thùng rác trả giao dịch không kèm deleted_at. */
 export const withoutDeleted = ({ deleted_at: _, ...transaction }) => transaction;
@@ -99,6 +99,24 @@ function update({ db, id, body }) {
 const liveKeys = (db) => new Set(db.prepare(
   'SELECT import_key FROM transactions WHERE import_key IS NOT NULL AND deleted_at IS NULL').all().map((t) => t.import_key));
 
+/**
+ * Khôi phục các khoản này có làm một dòng sao kê được tính hai lần không: khoá đang gắn với giao dịch còn sống
+ * (đã nhập lại bằng `force`), hoặc hai khoản cùng khoá được khôi phục một lượt.
+ */
+export function assertKeysFree(db, transactions) {
+  const taken = liveKeys(db);
+  let count = 0;
+  for (const { import_key: key } of transactions) {
+    if (key === null) continue;
+    if (taken.has(key)) count++;
+    taken.add(key);
+  }
+  if (count) {
+    throw conflict('Không khôi phục được vì sổ đang có một giao dịch khác từ cùng dòng sao kê. Xoá giao dịch đó trước nếu muốn dùng bản này.',
+      'IMPORT_KEY_ALIVE', { count });
+  }
+}
+
 function checkImport({ db, body }) {
   const { keys } = requireObject(body);
   if (!Array.isArray(keys) || keys.length < 1 || keys.length > MAX_IMPORT || !keys.every((k) => k !== null && parseImportKey(k))) {
@@ -108,6 +126,15 @@ function checkImport({ db, body }) {
   const live = liveKeys(db);
   const existing = keys.filter((key) => known.has(parseImportKey(key)));
   return { json: { existing, deleted: existing.filter((key) => !live.has(parseImportKey(key))) } };
+}
+
+/** Tra danh mục và ví một lần cho mỗi mã: một lô có hàng chục nghìn dòng nhưng chỉ vài danh mục. */
+function remembered({ findCategory, hasWallet, ...rest }) {
+  const once = (find) => {
+    const seen = new Map();
+    return (id) => { if (!seen.has(id)) seen.set(id, find(id)); return seen.get(id); };
+  };
+  return { ...rest, findCategory: once(findCategory), hasWallet: once(hasWallet) };
 }
 
 /**
@@ -122,7 +149,7 @@ function importItems({ db, body }) {
     invalidInput.items = `Phải là danh sách từ 1 đến ${MAX_IMPORT} giao dịch.`;
   }
   throwIfInvalid(invalidInput);
-  const refs = linkRefs(db);
+  const refs = remembered(linkRefs(db));
   const errors = [];
   const values = items.map((item, i) => {
     if (!isObject(item)) {
@@ -135,25 +162,24 @@ function importItems({ db, body }) {
     return value;
   });
   if (errors.length > 0) {
-    throw invalid(Object.fromEntries(errors.slice(0, MAX_REPORTED_ERRORS)), `Có ${errors.length} lỗi; chưa nhập giao dịch nào.`);
+    throw invalid(Object.fromEntries(errors.slice(0, MAX_REPORTED_ERRORS)), `Có ${errors.length} lỗi; chưa nhập giao dịch nào.`, 'ITEMS_INVALID', { count: errors.length });
   }
 
-  const imported = inTransaction(db, () => {
+  const ids = inTransaction(db, () => {
     const known = importKeys(db);
     const insert = inserter(db, 'transactions');
     const now = nowIso();
     const taken = force ? liveKeys(db) : new Set();
-    let count = 0;
+    const made = [];
     for (const value of values) {
       const isNew = known.add(value.import_key, now);
       if (force ? taken.has(value.import_key) : !isNew) continue;
       taken.add(value.import_key);
-      insert({ ...value, pending: false, created_at: now, updated_at: now });
-      count++;
+      made.push(insert({ ...value, pending: false, created_at: now, updated_at: now }));
     }
-    return count;
+    return made;
   });
-  return { json: { imported, skipped: items.length - imported } };
+  return { json: { imported: ids.length, skipped: items.length - ids.length, ids } };
 }
 
 /** Khoản chờ xác nhận bị xoá hẳn (bỏ qua kỳ này); còn lại vào thùng rác. */
@@ -178,21 +204,28 @@ function bulk({ db, body }) {
   const category = action === 'set_category' && isId(categoryId) ? refs.findCategory(categoryId) : undefined;
   if (action === 'set_category' && !category) fields.category_id = 'Danh mục không tồn tại.';
   if (action === 'set_wallet' && !(isId(walletId) && refs.hasWallet(walletId))) fields.wallet_id = 'Ví không tồn tại.';
+  const skipMissing = flag(body, 'skip_missing', false, fields);
   throwIfInvalid(fields);
 
   const affected = inTransaction(db, () => {
-    const transactions = [...new Set(ids)].map((id) => findActive(db, id));
-    if (transactions.includes(undefined)) throw invalid({ ids: 'Có giao dịch không tồn tại hoặc đã bị xoá.' });
+    const find = finder(db, 'transactions');
+    const found = [...new Set(ids)].map((id) => { const t = find(id); return t && (t.deleted_at !== null) === (action === 'restore') ? t : undefined; });
+    const transactions = skipMissing ? found.filter(Boolean) : found;
+    if (transactions.includes(undefined)) throw invalidField('ids', action === 'restore' ? 'Có giao dịch không nằm trong thùng rác.' : 'Có giao dịch không tồn tại hoặc đã bị xoá.', 'TRANSACTIONS_MISSING');
+    if (action === 'restore') assertKeysFree(db, transactions);
     if (action === 'set_category' && transactions.some((t) => t.type !== category.type)) {
-      throw invalid({ category_id: 'Có giao dịch không cùng loại thu/chi với danh mục.' });
+      throw invalidField('category_id', 'Có giao dịch không cùng loại thu/chi với danh mục.', 'CATEGORY_TYPE_MISMATCH');
     }
     if (action === 'set_wallet' && transactions.some((t) => t.to_wallet_id === walletId)) {
-      throw invalid({ wallet_id: 'Có khoản chuyển tiền sẽ có ví đi trùng ví đến.' });
+      throw invalidField('wallet_id', 'Có khoản chuyển tiền sẽ có ví đi trùng ví đến.', 'SAME_WALLET');
     }
     const now = nowIso();
+    const purge = db.prepare('DELETE FROM transactions WHERE id = ?');
+    const [column, value] = { delete: ['deleted_at', now], restore: ['deleted_at', null], set_category: ['category_id', categoryId], set_wallet: ['wallet_id', walletId] }[action];
+    const change = db.prepare(`UPDATE transactions SET ${column} = ?, updated_at = ? WHERE id = ?`);
     for (const t of transactions) {
-      if (action === 'delete') discard(db, t, now);
-      else updateById(db, 'transactions', t.id, action === 'set_category' ? { category_id: categoryId } : { wallet_id: walletId });
+      if (action === 'delete' && t.pending) purge.run(t.id); // bỏ qua kỳ này, như discard()
+      else change.run(value, now, t.id);
     }
     return transactions.length;
   });
@@ -201,7 +234,7 @@ function bulk({ db, body }) {
 
 function confirm({ db, id, body }) {
   const current = requireActive(db, id);
-  if (!current.pending) throw conflict('Giao dịch này không ở trạng thái chờ xác nhận.');
+  if (!current.pending) throw conflict('Giao dịch này không ở trạng thái chờ xác nhận.', 'NOT_PENDING');
   const { amount = current.amount, date = current.date } = requireObject(body ?? {});
   const fields = {};
   const error = entryAmountError(current.type, amount);

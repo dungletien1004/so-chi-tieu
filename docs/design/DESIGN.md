@@ -282,7 +282,7 @@ Lưới danh mục, ngày và ghi chú đang xếp dọc, nên ghi chú nằm d�
 1. Bảng trượt đóng: 180ms, `cubic-bezier(.4,0,1,1)`.
 2. Dòng mới hiện trong danh sách; vệt vàng quét trái sang phải bằng `transform: scaleX(0→1)`, gốc trái, 320ms, `cubic-bezier(.2,.8,.2,1)`. Giữ 1,2 giây rồi mờ trong 400ms.
 3. Ô hôm nay trên lịch đổi mức màu, 200ms.
-4. Toast: "Đã ghi 35.000 ₫, Ăn uống. Hôm nay đã chi 120.000 ₫. [Hoàn tác]", 6 giây.
+4. Toast: "Đã ghi 35.000 ₫, Ăn uống. Hôm nay đã chi 120.000 ₫. [Sửa] [Hoàn tác]". Hết 6 giây vẫn ở lại, xem 5.4.
 
 Chỉ dùng `transform` và `opacity`. Không rung, không âm thanh, không pháo giấy.
 
@@ -315,6 +315,13 @@ Câu 3 tiếng Anh: "You spent 150K less in the last 7 days than the 7 before. M
 - Giọng: nêu sự thật, không khen, không trách.
 - Mỗi câu là một chuỗi `t()` trọn vẹn để `strings.mjs` bắt được.
 
+### 5.4 Thông báo và phím
+- **Thông báo có nút hành động, và thông báo lỗi, không tự biến mất theo giờ.** Hết giờ thì nó chỉ nhường chỗ khi người dùng chạm ra ngoài, sang màn hình khác, hoặc bấm Esc. Có lời mời hoàn tác mới thì lời mời cũ đóng. Lý do: người dùng bàn phím và trình đọc màn hình không kịp tới nút trong vài giây.
+- Thông báo chỉ có chữ tự đóng sau 4 giây, câu dài thì lâu hơn (70ms mỗi ký tự).
+- **Ctrl+Z hoặc ⌘Z** bấm nút Hoàn tác đang hiện. Ô nhập đang có chữ thì phím này vẫn là hoàn tác gõ chữ. Máy có chuột thì nút ghi kèm tên phím.
+- Hộp thoại đang mở thì thông báo nằm trong hộp thoại, ở mép trên màn hình, vì phần còn lại của trang bị khoá.
+- **Phím tắt một chữ phải tắt được.** Hiện chỉ có N (ghi khoản mới), công tắc ở Cài đặt. Thêm phím như vậy thì dùng chung công tắc này.
+
 ## 6. README và trang giới thiệu
 
 **Thông điệp chính:** "Ghi một dòng, biết tiền đi đâu." Phụ: "Sổ thu chi miễn phí. Không tài khoản, không quảng cáo, sổ nằm trong máy bạn."
@@ -343,6 +350,23 @@ Cấu trúc:
 
 Thêm ảnh 1 và 3 vào `screenshots` của manifest để hộp cài đặt trên Android đẹp hơn. WebP, mỗi ảnh dưới 80 KB, không đưa vào `SHELL`.
 
+## 6b. Thay đổi sau khi đo khả năng truy cập (WCAG 2.2 AA)
+
+Đo trên giao diện thật bằng `test-frontend/a11y-browser.mjs`. Mọi token màu ở mục 2.1 đạt nên giữ nguyên. Những chỗ đã đổi:
+
+| Chỗ | Trước | Sau | Vì sao |
+|---|---|---|---|
+| Cột Chi của tháng đang ghi | cả cột mờ .55 (2,46:1 sáng, 2,41:1 tối) | ruột mờ .4, viền đặc 1,5px màu `--expense` | hình cần 3:1 |
+| Ô hôm nay trên lịch | viền vàng 3px | viền vàng, thêm nét `--ink` mảnh sát trong | vàng trên trắng chỉ 1,3:1 |
+| Số Còn lại | 2.25rem, từ 14 ký tự thì nhỏ hơn | thêm giới hạn 9,6vw; từ 375px trở lên như cũ | trang tràn ngang ở 320px |
+| Dòng kẻ, chiều cao dòng trang vở, ô lịch | px | rem, cỡ thường như cũ | chữ hệ thống lớn đè lên nhau |
+| Dòng phụ của giao dịch | cắt sau một dòng | tối đa hai dòng | mất tên ví ở màn hình hẹp |
+| Dải sổ mẫu, máy hẹp hơn 26rem | cao 48px | cao 68px | chữ bị cắt |
+| Ô ngày khi dùng bàn phím | chữ của app | ô ngày thật của trình duyệt | không thấy đang sửa ngày, tháng hay năm |
+| Biểu đồ các tháng, bố cục hẹp | dời xuống cuối bằng `order` | nằm cuối trong DOM | phím Tab nhảy xuống rồi quay lên |
+
+**Thứ tự ở Tổng quan:** DOM, phím Tab và thứ tự đọc luôn theo thứ tự nhìn thấy. Dưới 72rem: trang vở, lịch, Chi vào đâu, Ngân sách, Gần đây, biểu đồ. Từ 72rem: hết cột trái rồi tới cột phải, biểu đồ ở cuối cột phải. Hai cột cao thấp độc lập nên lưới CSS không đặt được cả hai từ một thứ tự DOM; `inOrder()` trong `dashboard.js` dời thẻ khi đổi bố cục.
+
 ## 7. KHÔNG nên làm
 - Không dùng font viết tay cho số tiền. Đã thử Mali và Playpen: trông trẻ con, Playpen nặng 195 KB.
 - Không đưa ô ly vào mọi thẻ. Chỉ trang vở, màn hình chào, ô số tiền và lịch.
@@ -352,6 +376,7 @@ Thêm ảnh 1 và 3 vào `screenshots` của manifest để hộp cài đặt tr
 - Không giới thiệu nhiều bước, không mũi tên chỉ dẫn từng nút.
 - Không hỏi "Cài ứng dụng?" tự động. Chỉ để nút trong Cài đặt.
 - Không so sánh kỳ chưa trọn với kỳ trọn, ở bất kỳ đâu.
+- Không để nút hành động biến mất theo giờ (mục 5.4), và không dùng `order` hay lưới để đổi thứ tự nhìn thấy khác với DOM.
 - Không câu khen/chê ("Giỏi lắm!", "Bạn tiêu quá tay").
 - Không viết "bảo mật tuyệt đối" hay "mã hoá": sổ trong trình duyệt không được mã hoá. Chỉ nói điều kiểm chứng được.
 - Không bịa số người dùng, đánh giá hay lời khen trên trang giới thiệu.

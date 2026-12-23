@@ -1,4 +1,4 @@
-import { invalid, notFound } from '../errors.js';
+import { invalidField, notFound } from '../errors.js';
 import { LIVE } from '../records.js';
 import { amountError, queryMonth, requireObject, throwIfInvalid } from '../validate.js';
 import { requireCategory } from './categories.js';
@@ -34,7 +34,7 @@ function put({ db, id, body }) {
   const category = requireCategory(db, id);
   requireObject(body);
   if (category.type !== 'expense') {
-    throw invalid({ category_id: 'Chỉ đặt được hạn mức cho danh mục chi.' });
+    throw invalidField('category_id', 'Chỉ đặt được hạn mức cho danh mục chi.', 'EXPENSE_ONLY');
   }
   const limit = parseLimit(body);
   db.prepare(`

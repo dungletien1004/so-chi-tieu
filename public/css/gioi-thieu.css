@@ -1,0 +1,57 @@
+/* Trang giới thiệu (gioi-thieu.html, about.html). Màu, font, .paper, .btn, .card lấy từ app.css; ở đây chỉ có bố cục. */
+.intro { max-width: 68rem; margin: auto; padding: 0 1.25rem 4rem; }
+.intro-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 4rem; }
+.intro-top .brand { padding: 0; }
+.intro main { padding: 0; }
+.intro section { margin-top: 4rem; }
+.intro h2 { font-size: 1.75rem; line-height: 2.25rem; text-wrap: balance; }
+.intro h3 { font: 700 1.25rem/1.75rem var(--display); }
+.intro p, .intro li { text-wrap: pretty; }
+.intro img { max-width: 100%; height: auto; }
+
+.cover { display: grid; }
+.intro .cover-page { margin: 0 -1.25rem; padding: 48px 20px 44px 64px; border-inline: 0; border-radius: 0; --shift: -5px; }
+.intro .cover h1 { font-size: min(2.75rem, 10.4vw); line-height: 3rem; text-wrap: balance; }
+.intro .cover p { margin-top: 24px; font-size: 1.0625rem; line-height: 1.5rem; max-width: 30rem; }
+.cover .btn { margin-top: 24px; min-height: 3rem; padding-inline: 1.75rem; font-size: 1.125rem; }
+.intro .cover .hint { font-size: .875rem; }
+.phone { display: block; width: min(20rem, 82%); margin: 2rem auto 0; border: 7px solid #231650; border-radius: 28px; background: var(--paper); }
+:root[data-theme='dark'] .phone { border-color: var(--line); }
+
+.trio { display: grid; gap: 2.5rem; margin-top: 1.5rem; }
+.trio li { display: grid; gap: .5rem; align-content: start; }
+/* Ảnh cắt từ ứng dụng có sẵn lề 16/390 hai bên; kéo ra để mép thẻ thẳng hàng với chữ. */
+.trio li { overflow: hidden; }
+.trio img { display: block; width: 108%; max-width: 26rem; margin: 0 -4%; }
+.trio .no { color: var(--muted); font: 700 1.25rem/1.75rem var(--display); margin-right: .25rem; }
+
+.checks { list-style: decimal; padding-left: 1.5rem; display: grid; gap: .75rem; margin-top: 1rem; max-width: 44rem; }
+.intro .lead { margin-top: .5rem; max-width: 44rem; }
+.intro .aside { margin-top: 1rem; max-width: 44rem; color: var(--muted); }
+code { font: .9375em/1 ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.limits { display: grid; gap: .75rem; margin-top: 1rem; }
+.limits b { display: block; }
+
+.faq { display: grid; gap: .5rem; margin-top: 1rem; max-width: 44rem; }
+.faq summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; padding: .625rem 0; }
+.faq details { padding: .25rem 1rem; }
+.faq details > :last-child { padding-bottom: 1rem; }
+.faq p + p, .faq ul { margin-top: .5rem; }
+.faq ul { list-style: disc; padding-left: 1.25rem; }
+
+.again { text-align: center; }
+.again .btn { margin-top: 1.25rem; min-height: 3rem; padding-inline: 1.75rem; font-size: 1.125rem; }
+.intro-end { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem 1.5rem; margin-top: 3rem; color: var(--muted); font-size: .9375rem; }
+
+@media (min-width: 48rem) {
+  .trio { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; }
+  .limits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 60rem) {
+  .intro section { margin-top: 5.5rem; }
+  .intro .cover { grid-template-columns: minmax(0, 1fr) 20rem; gap: 4rem; align-items: start; margin-top: 1rem; }
+  .intro .cover-page { margin: 0; min-height: 42.25rem; padding: 120px 48px 48px 96px; border: 1px solid var(--line); border-radius: 4px; }
+  .intro .cover h1 { font-size: 3.75rem; line-height: 4.5rem; }
+  .intro .cover p { font-size: 1.1875rem; }
+  .phone { width: 100%; margin: 0; }
+}

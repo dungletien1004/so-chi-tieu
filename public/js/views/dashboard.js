@@ -87,6 +87,23 @@ async function spending(from, to, signal) { // chỉ dùng khi xem mọi ví: c�
   return r && r.total <= r.items.length ? r.items : null;
 }
 
+/**
+ * Thứ tự trong DOM (cũng là thứ tự Tab và thứ tự đọc) theo đúng thứ tự nhìn thấy, mà hai bố cục khác nhau:
+ * hẹp: trang vở, lịch, danh mục, ngân sách, gần đây, rồi biểu đồ tháng; rộng: hết cột trái rồi tới cột phải có biểu đồ ở cuối.
+ */
+function inOrder(signal, chart, dash) {
+  const wide = matchMedia('(min-width: 72rem)');
+  const [a, b, c] = ['.col-a', '.col-b', '.col-c'].map((x) => dash.querySelector(x));
+  const place = () => {
+    const at = document.activeElement;
+    if (wide.matches) { dash.append(a, c, b); if (chart) b.append(chart); } else dash.append(a, b, c, chart || '');
+    if (dash.contains(at)) at.focus({ preventScroll: true }); // dời phần tử làm mất tiêu điểm
+  };
+  place();
+  wide.addEventListener('change', place, { signal });
+  return dash;
+}
+
 export async function dashboard(params, signal) {
   const month = isMonth(params.thang) ? params.thang : thisMonth();
   const range = monthRange(month);
@@ -118,8 +135,9 @@ export async function dashboard(params, signal) {
   const months = rows && sinceFirst(rows);
   const byDay = new Map(sum.by_day.map((d) => [d.date, d.expense]));
   const all = (to) => h('a', { class: 'link', href: to }, t('Xem tất cả'));
+  const year12 = (!months || months.filter((r) => r.income || r.expense).length > 1) && card('c-year', months ? t('{n} tháng gần nhất', { n: months.length }) : t('Từng tháng'), null, orError(months, year));
 
-  return h('div', { class: 'dash' },
+  return inOrder(signal, year12, h('div', { class: 'dash' },
     h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Tổng quan')),
       monthPicker(month, (m) => go('tong-quan', { thang: m === thisMonth() ? '' : m, vi: wallet_id }))),
     h('div', { class: 'dash-notes' }, pending?.length > 0 && dueStrip(pending), notice(past), banner),
@@ -128,12 +146,11 @@ export async function dashboard(params, signal) {
       say && insightLine(say)),
     h('div', { class: 'col-b' },
       card('c-days', t('Mỗi ô một ngày'), null, calendar(sum, only)),
-      list.children.length > 0 && card('c-cats', t('Chi vào đâu'), more, list),
-      (!months || months.filter((r) => r.income || r.expense).length > 1) && card('c-year', months ? t('{n} tháng gần nhất', { n: months.length }) : t('Từng tháng'), null, orError(months, year))),
+      list.children.length > 0 && card('c-cats', t('Chi vào đâu'), more, list)),
     h('div', { class: 'col-c' },
       !chosen && (!limits || limits.length > 0 || total?.monthly_limit || past.filter((x) => x.type === 'expense').length >= ENOUGH) &&
         card('c-budget', t('Ngân sách'), (limits?.length > 0 || total?.monthly_limit > 0) && all(href('ngan-sach', { thang: current ? '' : month })), orError(limits, (v) => budgets(v, month, total))),
       card('c-recent', t('Gần đây'), latest?.total > RECENT && all(href('giao-dich', { ...range, ...only })), orError(latest, (v) => (v.items.length
         ? dayGroups(v.items, { level: 'h3', totalOf: (d, items) => byDay.get(d) ?? spentIn(items) })
-        : emptyState(null, t('Chưa có khoản nào trong {month}', { month: monthName(month) }), button(t('Ghi khoản mới'), () => openTxForm())))))));
+        : emptyState(null, t('Chưa có khoản nào trong {month}', { month: monthName(month) }), button(t('Ghi khoản mới'), () => openTxForm()))))))));
 }

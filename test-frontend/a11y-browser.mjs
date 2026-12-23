@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { axTree, contrast, names, reflow, structure, targets } from './a11y.mjs';
-import { finish, NEW, publicOf, ready, sleep, startChrome, staticHost, until, work } from './chrome.mjs';
+import { appServer, finish, NEW, publicOf, ready, sleep, startChrome, staticHost, until, work } from './chrome.mjs';
 import { csv, xlsx } from './statement-files.mjs';
 import { vcb } from './statement-fixtures.mjs';
 
@@ -62,10 +62,10 @@ function tools(page, lang) {
       await page.call('DOM.setFileInputFiles', { nodeId, files: [path] });
     },
     /** Mọi phép kiểm tĩnh cho trạng thái đang hiện: tối và sáng, rê chuột vào từng điều khiển, rồi 320px và chữ phóng to. */
-    async scan(where, { wide = 1280 } = {}) {
+    async scan(where, { wide = 1280, loading = false } = {}) {
       const at = `${lang}/${where}`;
       report(at, await names(page, lang));
-      report(at, await page.run(structure));
+      report(at, await page.run(structure, { loading }));
       for (const dark of [true, false]) {
         await ui.size(wide, 900, { dark });
         report(`${at}${dark ? '/tối' : ''}`, await page.run(contrast));
@@ -559,6 +559,155 @@ async function keyboard(page, ui) {
   expect('đổi ngôn ngữ', await page.run(() => document.documentElement.lang === 'en' && document.title.startsWith('Settings') && document.activeElement.id === 's-lang'), 'lang, tiêu đề trang hoặc tiêu điểm không đúng sau khi đổi ngôn ngữ');
 }
 
+/** Thứ tự Tab giữa các thẻ của Tổng quan phải khớp thứ tự nhìn thấy: từng cột từ trái sang, trong cột từ trên xuống. */
+async function dashOrder(page, ui) {
+  await ui.go('tong-quan');
+  for (const [w, zoom] of [[390, 1], [1000, 1], [1280, 2], [1280, 1], [390, 1]]) { // lượt cuối: thu hẹp lại sau khi đã rộng
+    await ui.size(w, 900, { zoom });
+    await page.wait('biểu đồ', () => !!document.querySelector('.chart svg'));
+    await sleep(100);
+    await ui.top();
+    const seen = [];
+    for (let i = 0; i < 140; i++) {
+      await ui.key('Tab');
+      const at = await page.run(() => { const e = document.activeElement; if (e === document.body) return null; const c = e.closest('#quick-slot, .col-a > *, .card'); if (!c) return ''; const r = c.getBoundingClientRect(); return { name: c.id || (c.closest('.col-a') ? 'col-a' : c.className), x: Math.round(r.left / 100), y: r.top + scrollY }; });
+      if (at === null && i > 5) break;
+      if (at?.name && seen.at(-1)?.name !== at.name) seen.push(at);
+    }
+    const sorted = [...seen].sort((a, b) => a.x - b.x || a.y - b.y);
+    const names = (list) => list.map((x) => x.name).join(' > ');
+    expect(`thứ tự Tab ở Tổng quan ${w}/${zoom}`, seen.length >= 6 && names(seen) === names(sorted), `Tab: ${names(seen)}; nhìn thấy: ${names(sorted)}`);
+  }
+  await ui.size(1280, 900);
+  // Đang đứng ở biểu đồ mà xoay máy hay phóng to thì không mất tiêu điểm.
+  await page.run(() => document.querySelector('.chart').focus());
+  await ui.size(700, 900);
+  expect('đổi bố cục', await ui.is('.chart'), `mất tiêu điểm khi đổi bố cục: ${await ui.at()}`);
+}
+
+/* ---------- Đang tải, mất kết nối, trang giới thiệu ---------- */
+const spoken = (page) => page.run(() => document.querySelector('#main > [role=status]')?.textContent);
+async function waiting() {
+  // IndexedDB im lặng: đang mở, rồi sau 8 giây báo lỗi có nút Thử lại.
+  let host = await staticHost(NEW);
+  let page = await openPage(host.url, { before: 'window.realOpen = IDBFactory.prototype.open; IDBFactory.prototype.open = function () { return new EventTarget(); };' });
+  let ui = tools(page, 'vi');
+  await page.wait('đang mở', () => !!document.querySelector('.paper.blank'));
+  expect('đang mở sổ', /Đang mở/.test(await spoken(page)), 'không có câu báo đang mở cho trình đọc màn hình');
+  report('đang mở sổ', await page.run(structure, { loading: true }));
+  report('đang mở sổ', await page.run(contrast));
+  await page.wait('hết chờ', () => document.body.dataset.screen === 'error');
+  expect('sổ không mở sau 8 giây', await ui.is('h1') && await spoken(page) === '', 'tiêu điểm không ở câu báo lỗi, hoặc câu "đang mở" còn sót');
+  await ui.scan('sổ không mở sau 8 giây');
+  await walk(page, ui, 'Tab qua lỗi mở sổ');
+  await page.run(() => { IDBFactory.prototype.open = window.realOpen; });
+  await ui.top();
+  expect('thử lại', await ui.tabTo('#view .btn.primary') >= 0, 'không Tab tới được nút Thử lại');
+  await ui.key('Enter');
+  await ready(page);
+  await sleep(200);
+  expect('thử lại', !(await ui.is('body')), 'thử lại xong thì mất tiêu điểm');
+  await page.close();
+
+  // Máy này từng dùng máy chủ mà giờ không gọi được.
+  host = await staticHost(NEW);
+  page = await openPage(host.url, { before: "localStorage.setItem('sct-mode', 'server');" });
+  ui = tools(page, 'vi');
+  await page.wait('mất máy chủ', () => document.body.dataset.screen === 'error');
+  expect('mất máy chủ', await ui.is('h1'), `tiêu điểm không ở câu báo lỗi: ${await ui.at()}`);
+  await ui.scan('mất máy chủ');
+  await trap(page, ui, 'chuyển sang sổ trong trình duyệt', '#view .actions .btn:last-child');
+  await ui.dialog('#view .actions .btn:last-child');
+  await ui.scan('hỏi chuyển sang sổ trong trình duyệt');
+  await page.close();
+
+  // Đọc sao kê: thanh phần trăm và nút huỷ. Luồng phụ giả báo 40% rồi đứng yên.
+  host = await staticHost(NEW);
+  page = await openPage(`${host.url}#/nhap-sao-ke`, { before: "window.Worker = class extends EventTarget { constructor() { super(); setTimeout(() => this.onmessage?.({ data: { ready: true } }), 20); } postMessage() { setTimeout(() => this.onmessage?.({ data: { progress: 0.4 } }), 20); } terminate() {} };" });
+  ui = tools(page, 'vi');
+  await page.wait('chọn file', () => !!document.querySelector('.bank-drop'));
+  writeFileSync(join(work, 'cho.csv'), 'a,b\n1,2');
+  await ui.file('.bank input[type=file]', join(work, 'cho.csv'));
+  await page.wait('40%', () => document.getElementById('bank-progress')?.value === 0.4);
+  expect('đang đọc sao kê', await ui.is('#bank-step'), 'tiêu điểm không ở tên bước');
+  const bar = (await axTree(page)).find((n) => /progress/i.test(n.role));
+  expect('đang đọc sao kê', !!bar?.name && Math.abs(Number(bar.value) - 0.4) < 0.001, `thanh tiến độ thiếu tên hoặc giá trị: ${JSON.stringify(bar)}`);
+  await ui.scan('đang đọc sao kê');
+  expect('huỷ đọc sao kê', await ui.tabTo('#bank-cancel') >= 0, 'không Tab tới được nút Huỷ');
+  await ui.key('Enter');
+  await page.wait('về bước đầu', () => !!document.querySelector('.bank-drop'));
+  expect('huỷ đọc sao kê', await ui.is('#bank-step'), `huỷ xong tiêu điểm ở ${await ui.at()}`);
+  // Đang ghi vào sổ: chỉ thanh và câu tiến độ đổi, tên bước giữ nguyên.
+  await page.run(async () => { const { api } = await import('./js/api.js'); api.importTransactions = (items, { onprogress }) => { window.tellImport = onprogress; return new Promise(() => {}); }; });
+  await ui.fill('#bank-text', 'TK 0011xxxx GD: +500,000VND 15/12/26 10:20 SD: 1,500,000VND ND: LUONG');
+  await page.run(() => document.getElementById('bank-text').form.requestSubmit());
+  await page.click('.bank-wallets button');
+  await page.click('#bank-consent');
+  await page.click('#bank-go');
+  await page.wait('đang ghi', () => !!window.tellImport && !!document.querySelector('.bank-wait progress'));
+  const same = await page.run(() => { const h = document.getElementById('bank-step'); window.tellImport(1); return h === document.getElementById('bank-step') && document.activeElement === h && document.querySelector('.bank-wait progress').value === 1; });
+  expect('đang ghi vào sổ', same, 'mỗi nhịp tiến độ dựng lại tên bước hoặc không cập nhật thanh');
+  await ui.scan('đang ghi vào sổ');
+  report('đang tải', page.errors);
+  await page.close();
+}
+
+async function serverMode() {
+  const page = await openPage(await appServer('a11y.db'));
+  const ui = tools(page, 'vi');
+  await sweepReal(page, ui);
+  report('máy chủ', page.errors);
+  // Một phần hỏng: chỉ thẻ đó báo lỗi. Hỏng cả: màn hình lỗi, tiêu điểm ở tiêu đề. Chậm: báo đang mở.
+  await page.call('Network.enable');
+  await page.call('Network.setBlockedURLs', { urls: ['*/api/budgets*', '*/api/reports/trend*'] });
+  await ui.go('tong-quan');
+  await page.wait('thẻ lỗi', () => !!document.querySelector('.card-error'));
+  await ui.scan('Tổng quan, một thẻ lỗi');
+  await page.call('Network.setBlockedURLs', { urls: ['*/api/*'] });
+  await ui.go('thung-rac');
+  expect('mất máy chủ giữa chừng', await ui.is('h1'), `tiêu điểm ở ${await ui.at()}`);
+  await ui.scan('mất máy chủ giữa chừng');
+  await page.call('Network.setBlockedURLs', { urls: [] });
+  await page.run(async () => { const { api } = await import('./js/api.js'); const real = api.trash; api.trash = (...a) => new Promise((ok) => { window.goOn = () => ok(real(...a)); }); location.hash = '#/vi'; });
+  await sleep(300);
+  await page.run(() => { location.hash = '#/thung-rac'; });
+  await page.wait('đang mở', () => !!document.querySelector('.paper.blank'));
+  expect('chuyển màn hình chậm', /Đang mở/.test(await spoken(page)), 'không có câu báo đang mở');
+  report('chuyển màn hình chậm', await page.run(structure, { loading: true }));
+  await page.run(() => window.goOn());
+  await ready(page);
+  await sleep(100);
+  expect('chuyển màn hình chậm', await ui.is('h1') && await spoken(page) === '', 'mở xong tiêu điểm không ở tiêu đề, hoặc câu "đang mở" còn sót');
+  await page.close();
+}
+
+async function intro() {
+  const host = await staticHost(NEW);
+  for (const [lang, file] of [['vi', 'gioi-thieu.html'], ['en', 'about.html']]) {
+    const page = await openPage(host.url + file, { lang: lang === 'en' ? 'en-US' : 'vi-VN' });
+    const ui = tools(page, lang);
+    await page.wait('trang', () => document.readyState === 'complete' && !!document.querySelector('h1'));
+    // Thiếu một stylesheet thì mọi số đo sau đó đều vô nghĩa: báo thẳng.
+    expect(file, await page.run(() => [...document.querySelectorAll('link[rel=stylesheet]')].every((l) => l.sheet?.cssRules.length > 0)), 'stylesheet không tải được, chạy lại');
+    expect(file, await page.run((l) => document.documentElement.lang === l && [...document.images].every((i) => i.hasAttribute('alt')), lang), 'sai lang hoặc ảnh thiếu alt');
+    await page.run(() => document.querySelectorAll('details').forEach((d) => { d.open = true; }));
+    await ui.scan(file);
+    for (const w of [1280, 390]) { await ui.size(w, 700); await walk(page, ui, `Tab qua ${file}/${w}`); }
+    report(file, page.errors);
+    // Mạng chậm: ảnh chưa về thì chỉ có chữ thay ảnh, trang vẫn không được tràn.
+    await page.call('Network.enable');
+    await page.call('Network.setCacheDisabled', { cacheDisabled: true });
+    await page.call('Network.setBypassServiceWorker', { bypass: true });
+    await page.call('Network.setBlockedURLs', { urls: ['*.webp'] });
+    await ui.size(320, 640);
+    await page.goto(host.url + file);
+    await page.wait('trang', () => document.readyState === 'complete' && !!document.querySelector('h1'));
+    await sleep(200);
+    report(`${file}/320, chưa có ảnh`, await page.run(reflow));
+    await page.close();
+  }
+}
+
 /* ---------- Chế độ hiển thị ---------- */
 async function modes(page, ui) {
   await ready(page);
@@ -628,6 +777,10 @@ for (const lang of ['vi', 'en']) {
 }
 await run('phím', async () => { const [page, ui] = await fresh('vi'); await keyboard(page, ui); report('phím', page.errors); await page.close(); });
 await run('chế-độ', async () => { const [page, ui] = await fresh('vi'); await modes(page, ui); report('chế-độ', page.errors); await page.close(); });
+await run('thứ-tự', async () => { const [page, ui] = await fresh('vi'); await ready(page); await page.click('.welcome-more .btn.wide'); await page.wait('sổ mẫu', () => !!document.querySelector('.ledger')); await dashOrder(page, ui); await page.close(); });
+await run('chờ', waiting);
+await run('máy-chủ', serverMode);
+await run('giới-thiệu', intro);
 await run('cứu', rescue);
 await finish();
 for (const [text, where] of problems) console.log(`✖ ${text}\n    ở: ${[...new Set(where)].slice(0, 5).join('; ')}${where.length > 5 ? ` và ${where.length - 5} nơi nữa` : ''}`);
