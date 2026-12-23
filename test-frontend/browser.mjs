@@ -1,105 +1,13 @@
 // Kiểm tra trên Chrome thật những thứ kho giả lập không mô phỏng được: nâng cấp IndexedDB, service worker, giao diện.
 // Không nằm trong `npm test` vì cần Chrome và lịch sử git. Chạy: node test-frontend/browser.mjs [thư mục tạm]
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { serveStatic } from '../server/static.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { appServer, finish, NEW, publicOf, ready, sleep, startChrome, staticHost, until, work } from './chrome.mjs';
+import { edit, WATCH } from './perf.mjs';
 
-const CHROME = process.env.CHROME ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 // Bản cuối cùng dùng từng phiên bản IndexedDB cũ.
-const OLD_COMMITS = { v1: '3dd1950', v2: '88e75a3' };
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const NEW = join(ROOT, 'public');
-const work = mkdtempSync(join(process.argv[2] ? resolve(process.argv[2]) : tmpdir(), 'sct-browser-'));
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const cleanup = [];
-
-async function until(what, fn, ms = 90000) { // rộng tay: máy đang bận thì nâng cấp 50.000 giao dịch mất hàng chục giây
-  const end = Date.now() + ms;
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > end) throw new Error(`Chờ quá lâu: ${what}`);
-    await sleep(50);
-  }
-}
-
-/* ---------- Máy chủ ---------- */
-/** Host tĩnh không có /api; đổi `root` để giả lập việc đưa bản mới lên cùng địa chỉ. */
-async function staticHost(root) {
-  const host = { root };
-  const server = createServer((req, res) => {
-    const path = req.url.split('?')[0];
-    if (path.startsWith('/api')) { res.writeHead(404).end(); return; }
-    serveStatic(req, res, host.root, path).catch(() => { if (!res.headersSent) res.writeHead(404); res.end(); });
-  });
-  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  cleanup.push(() => { server.closeAllConnections(); server.close(); });
-  host.url = `http://127.0.0.1:${server.address().port}/`;
-  return host;
-}
-async function appServer(name) {
-  const port = 5200 + Math.floor(Math.random() * 700);
-  const child = spawn(process.execPath, [join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), DB_PATH: join(work, name) }, stdio: 'ignore' });
-  cleanup.push(() => child.kill());
-  const url = `http://127.0.0.1:${port}/`;
-  await until('server', () => fetch(url + 'api/health').then((r) => r.ok, () => false));
-  return url;
-}
-
-/* ---------- Chrome ---------- */
-async function startChrome() {
-  const profile = join(work, 'profile');
-  const child = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--window-size=1200,900', 'about:blank'], { stdio: 'ignore' });
-  const portFile = join(profile, 'DevToolsActivePort');
-  await until('Chrome', () => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('/devtools'));
-  const [port, path] = readFileSync(portFile, 'utf8').split('\n');
-  const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-  await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
-  const waiting = new Map();
-  const listeners = new Map();
-  let id = 0;
-  ws.onmessage = ({ data }) => {
-    const m = JSON.parse(data);
-    if (m.id) { const { ok, bad } = waiting.get(m.id); waiting.delete(m.id); if (m.error) bad(new Error(m.error.message)); else ok(m.result); } else listeners.get(m.sessionId)?.(m);
-  };
-  const send = (method, params = {}, sessionId) => new Promise((ok, bad) => { waiting.set(++id, { ok, bad }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
-  cleanup.push(async () => { await Promise.race([send('Browser.close').catch(() => {}), sleep(3000)]); if (child.exitCode === null) { child.kill(); await sleep(500); } });
-
-  return async function openPage(url, { before, lang = 'vi-VN' } = {}) {
-    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-    const call = (method, params) => send(method, params, sessionId);
-    const page = { errors: [], call };
-    listeners.set(sessionId, (m) => {
-      if (m.method === 'Runtime.exceptionThrown') page.errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
-      if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') page.errors.push(m.params.args.map((a) => a.description ?? a.value).join(' '));
-    });
-    for (const d of ['Runtime', 'Page', 'DOM']) await call(`${d}.enable`);
-    await call('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'languages', { get: () => ['${lang}'] });` });
-    if (before) page.sabotage = (await call('Page.addScriptToEvaluateOnNewDocument', { source: before })).identifier;
-    /** Chạy hàm trong trang; tham số và kết quả đi qua JSON. */
-    page.run = async (fn, ...args) => {
-      const r = await call('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true });
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-      return r.result.value;
-    };
-    page.wait = (what, fn, ...args) => until(what, () => page.run(fn, ...args).catch(() => false));
-    page.goto = async (to) => { await call('Page.navigate', { url: to }); await sleep(150); };
-    page.click = async (selector, text) => {
-      await page.wait(`nút ${selector} ${text ?? ''}`, (s, x) => [...document.querySelectorAll(s)].some((e) => !x || e.textContent.trim() === x), selector, text);
-      await page.run((s, x) => [...document.querySelectorAll(s)].find((e) => !x || e.textContent.trim() === x).click(), selector, text);
-    };
-    page.text = () => page.run(() => document.body.innerText);
-    page.close = () => send('Target.closeTarget', { targetId });
-    await page.goto(url);
-    return page;
-  };
-}
+const OLD_COMMITS = { v1: '3dd1950', v2: '88e75a3', v3: '5757804' };
 
 /* ---------- Việc làm trong trang ---------- */
 const api = (page, name, ...args) => page.run(async (n, list) => {
@@ -107,7 +15,6 @@ const api = (page, name, ...args) => page.run(async (n, list) => {
   const v = await live[n](...list);
   return v instanceof Blob ? JSON.parse(await v.text()) : v;
 }, name, args);
-const ready = (page) => page.wait('ứng dụng', () => !!document.querySelector('#view h1') && !document.querySelector('#view').hasAttribute('aria-busy'));
 /** Đọc thẳng IndexedDB, không qua mã của ứng dụng. */
 const rawDump = (page) => page.run(() => new Promise((ok, bad) => {
   const req = indexedDB.open('sochitieu');
@@ -130,6 +37,8 @@ const addQuick = async (page, text) => {
   await until('khoản được lưu', async () => (await api(page, 'transactions', { limit: 1 })).total === before + 1);
 };
 const pick = (list, keys) => list.map((x) => Object.fromEntries(keys.map((k) => [k, x[k]])));
+/** meta trừ mã phiên bản của bộ đệm. */
+const noRev = (list) => list.filter((x) => x.key !== 'rev');
 const noTime = ({ exported_at: _, ...x }) => x;
 
 /** Bấm qua giao diện: thêm bằng ô nhập nhanh, sửa bằng form, xoá rồi hoàn tác, xoá hẳn vào thùng rác. */
@@ -191,6 +100,7 @@ const step = (name, fn) => steps.push([name, fn]);
 let open;
 let old;
 let old2;
+let old3;
 let main; // trang ở chế độ trình duyệt, dùng xuyên suốt
 let server; // trang ở chế độ máy chủ
 
@@ -221,7 +131,7 @@ async function seedV2(page) {
   await api(page, 'setBudgetTotal', { monthly_limit: 77 });
 }
 function assertUpgraded(before, after) {
-  assert.equal(after.version, 3);
+  assert.equal(after.version, 4);
   for (const key of ['categories', 'transactions', 'budgets']) {
     assert.equal(after[key].length, before[key].length);
     assert.deepEqual(after[key].map((x, i) => pick([x], Object.keys(before[key][i]))[0]), before[key], key);
@@ -420,7 +330,7 @@ step('nâng cấp hỏng giữa chừng: báo rõ, sổ bản 1 còn nguyên, t�
   assertUpgraded(before, await rawDump(page));
 });
 
-step('sổ bản 2 lên bản 3: hỏng thì còn nguyên và tải được file bản 2, thử lại thì xong; rồi nhập sao kê', async () => {
+step('sổ bản 2 lên bản mới: hỏng thì còn nguyên và tải được file bản 2, thử lại thì xong; rồi nhập sao kê', async () => {
   const host = await staticHost(old2);
   let page = await open(host.url);
   await seedV2(page);
@@ -446,8 +356,9 @@ step('sổ bản 2 lên bản 3: hỏng thì còn nguyên và tải được fil
   await page.click('button', 'Thử lại');
   await ready(page);
   const after = await rawDump(page);
-  assert.equal(after.version, 3);
-  for (const key of ['wallets', 'categories', 'recurring', 'budgets', 'meta', 'old']) assert.deepEqual(after[key], before[key], key);
+  assert.equal(after.version, 4);
+  for (const key of ['wallets', 'categories', 'recurring', 'budgets', 'old']) assert.deepEqual(after[key], before[key], key);
+  assert.deepEqual(noRev(after.meta), before.meta);
   assert.deepEqual(after.transactions, before.transactions.map((x) => ({ ...x, import_key: null })));
   assert.deepEqual(noTime(await api(page, 'backup')), withKey);
   assert.deepEqual(await api(page, 'wallets'), wallets);
@@ -459,6 +370,39 @@ step('sổ bản 2 lên bản 3: hỏng thì còn nguyên và tải được fil
   assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b')], { force: true }), { imported: 1, skipped: 1 });
   await assert.rejects(api(page, 'restoreTransaction', 6), /cùng dòng sao kê/);
   assert.deepEqual(page.errors, []);
+});
+
+step('sổ bản 3 lên bản 4 không đổi gì; hai tab thật cùng ghi không lệch nhau', async () => {
+  const host = await staticHost(old3);
+  let page = await open(host.url);
+  await seedV2(page);
+  await api(page, 'importTransactions', [{ date: '2026-01-01', type: 'expense', amount: 5, category_id: 1, import_key: 'a' }]);
+  const before = await rawDump(page);
+  assert.equal(before.version, 3);
+  await page.run(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); });
+  // Tab còn chạy mã cũ không được ghi tiếp vào sổ đã nâng cấp: nó không báo cho bộ đệm của tab mới.
+  const stale = page;
+  host.root = NEW;
+  page = await open(`${host.url}#/giao-dich`);
+  await ready(page);
+  const after = await rawDump(page);
+  assert.equal(after.version, 4);
+  for (const key of Object.keys(before).filter((k) => !['version', 'meta'].includes(k))) assert.deepEqual(after[key], before[key], key);
+  assert.deepEqual(noRev(after.meta), before.meta);
+  await assert.rejects(api(stale, 'createTransaction', { date: '2026-01-01', type: 'expense', amount: 1, category_id: 1 }));
+  await stale.close();
+
+  const other = await open(`${host.url}#/giao-dich`);
+  await ready(other);
+  await addQuick(page, 'chè bưởi 25k');
+  await other.wait('khoản hiện ở tab kia', () => document.getElementById('view').innerText.includes('chè bưởi'));
+  await Promise.all([page, other].flatMap((p, i) => Array.from({ length: 25 }, (_, n) => api(p, 'createTransaction', { date: '2026-02-01', type: 'expense', amount: 1 + n + i * 100, category_id: 1 }))));
+  const [x, y] = [noTime(await api(page, 'backup')), noTime(await api(other, 'backup'))];
+  assert.equal(x.transactions.length, before.transactions.length + 51);
+  assert.deepEqual(x, y);
+  assert.deepEqual(x.transactions.map((t) => t.id), (await rawDump(page)).transactions.map((t) => t.id));
+  assert.deepEqual([page.errors, other.errors], [[], []]);
+  await other.close();
 });
 
 step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử lại được', async () => {
@@ -477,7 +421,9 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
     req.onsuccess = () => { window.held = req.result; ok(); };
   }));
   host.root = NEW;
-  const page = await open(host.url);
+  const page = await open(host.url, { before: `${WATCH}
+    window.told = [];
+    document.addEventListener('DOMContentLoaded', () => document.getElementById('view') && new MutationObserver(() => { const x = document.querySelector('#view .loading')?.textContent; if (x) window.told.push(x); }).observe(document.getElementById('view'), { childList: true }));` });
   await page.wait('thông báo', () => document.getElementById('view').innerText.includes('đang mở ở một tab khác'));
   await first.close();
   const start = Date.now();
@@ -485,19 +431,23 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
   await ready(page);
   console.log(`    50.000 giao dịch: nâng cấp và mở Tổng quan trong ${Date.now() - start} ms`);
   assert.equal((await api(page, 'wallets'))[0].balance, -(50000 * 50001) / 2);
-  const time = await page.run(async () => { const { api: a } = await import('./js/api.js'); const out = {}; for (const [n, ...x] of [['wallets'], ['transactions', { limit: 50 }], ['runRecurring', '2026-01-01']]) { const t = performance.now(); await a[n](...x); out[n] = Math.round(performance.now() - t); } return out; });
-  console.log(`    mỗi lần đọc (ms): ${JSON.stringify(time)}`);
+  const told = await page.run(() => window.told.filter((x) => x.includes('nâng cấp')));
+  assert.ok(new Set(told).size > 5, `tiến độ: ${told}`);
+  // Ngưỡng rộng gấp nhiều lần số đo thật (xem perf.mjs), chỉ để bắt việc lại đọc cả sổ ở mỗi thao tác.
+  await page.goto('about:blank');
+  await page.goto(host.url);
+  await ready(page);
+  const reopened = await page.run(() => Math.round(window.painted[0]));
+  const spent = await edit(page);
+  console.log(`    mở lại: ${reopened} ms; ${JSON.stringify(spent)}`);
+  assert.ok(reopened < 4000 && Object.values(spent).every((ms) => ms < 1000));
   assert.deepEqual(page.errors, []);
 });
 
 try {
-  for (const [name, commit] of Object.entries(OLD_COMMITS)) {
-    mkdirSync(join(work, name));
-    execFileSync('git', ['archive', '--format=tar', '-o', join(work, `${name}.tar`), commit, 'public'], { cwd: ROOT });
-    execFileSync('tar', ['-xf', `${name}.tar`, '-C', name], { cwd: work });
-  }
-  old = join(work, 'v1', 'public');
-  old2 = join(work, 'v2', 'public');
+  old = publicOf(OLD_COMMITS.v1);
+  old2 = publicOf(OLD_COMMITS.v2);
+  old3 = publicOf(OLD_COMMITS.v3);
   open = await startChrome();
   for (const [name, fn] of steps) {
     await fn();
@@ -509,7 +459,5 @@ try {
   console.error('✖', e);
   for (const p of [main, server]) if (p?.errors.length) console.error('console:', p.errors);
 } finally {
-  for (const fn of cleanup.reverse()) await fn();
-  await sleep(300);
-  try { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (e) { console.warn('Chưa xoá được thư mục tạm:', work, e.code); }
+  await finish();
 }

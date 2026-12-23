@@ -1,6 +1,6 @@
 import { api, connect, inSample } from './api.js';
 import { h } from './dom.js';
-import { today } from './format.js';
+import { percent, today } from './format.js';
 import { t } from './i18n.js';
 import { markNav, menuItem } from './menu.js';
 import { parseHash } from './nav.js';
@@ -150,7 +150,11 @@ async function start(options) {
   // Nâng cấp một sổ lớn có thể mất vài giây: đừng để trang trắng.
   const slow = setTimeout(showBlank, 400);
   try {
-    if (await connect(options)) {
+    const onprogress = (done, total) => {
+      clearTimeout(slow);
+      view.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang nâng cấp sổ lên bản mới: {percent}. Đừng đóng trang này.', { percent: percent(done / total) })));
+    };
+    if (await connect({ ...options, onprogress })) {
       await catchUp();
       clearTimeout(slow);
       await show();

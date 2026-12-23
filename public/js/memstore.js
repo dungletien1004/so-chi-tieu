@@ -11,35 +11,40 @@ export function memStore(seed = {}) {
     data: Object.fromEntries(Object.entries(KEY).map(([n, key]) => [n, new Map((seed[n] ?? []).map((x) => [x[key], clone(x)]))])),
     next: Object.fromEntries(Object.keys(KEY).filter((n) => KEY[n] === 'id').map((n) => [n, Math.max(0, ...(seed[n] ?? []).map((x) => x.id)) + 1])),
   };
+  // Như IndexedDB: các transaction chồng phạm vi thì chạy lần lượt.
+  let queue = Promise.resolve();
   return {
-    async tx(mode, fn) {
-      const before = clone(state);
-      const { data, next } = state;
-      const writable = () => { if (mode !== 'readwrite') throw new Error('ghi trong transaction chỉ đọc'); };
-      const sorted = (n) => clone([...data[n].values()].sort((a, b) => (a[KEY[n]] < b[KEY[n]] ? -1 : 1)));
-      const put = async (n, v) => {
-        writable();
-        const key = v[KEY[n]];
-        if (!given(key)) throw new Error('thiếu khoá');
-        data[n].set(key, clone(v));
-        if (n in next) next[n] = Math.max(next[n], key + 1);
-        return key;
-      };
-      try {
-        return await fn({
-          all: async (n) => sorted(n),
-          get: async (n, k) => clone(data[n].get(k)),
-          add: async (n, v) => {
-            if (data[n].has(v[KEY[n]])) throw new Error('trùng khoá');
-            return put(n, { ...v, [KEY[n]]: v[KEY[n]] ?? next[n] });
-          },
-          put,
-          del: async (n, k) => { writable(); data[n].delete(k); },
-          clear: async (n) => { writable(); data[n].clear(); },
-          by: async (n, index, key) => sorted(n).filter((x) => given(x[index]) && (key === undefined || x[index] === key)),
-          between: async (from, to) => sorted('transactions').filter((x) => (!from || x.date >= from) && (!to || x.date <= to)),
-        });
-      } catch (e) { state = before; throw e; }
+    tx(mode, fn) {
+      const turn = queue.then(() => run(mode, fn));
+      queue = turn.catch(() => {});
+      return turn;
     },
   };
+  async function run(mode, fn) {
+    const before = clone(state);
+    const { data, next } = state;
+    const writable = () => { if (mode !== 'readwrite') throw new Error('ghi trong transaction chỉ đọc'); };
+    const sorted = (n) => clone([...data[n].values()].sort((a, b) => (a[KEY[n]] < b[KEY[n]] ? -1 : 1)));
+    const put = async (n, v) => {
+      writable();
+      const key = v[KEY[n]];
+      if (!given(key)) throw new Error('thiếu khoá');
+      data[n].set(key, clone(v));
+      if (n in next) next[n] = Math.max(next[n], key + 1);
+      return key;
+    };
+    try {
+      return await fn({
+        all: async (n) => sorted(n),
+        get: async (n, k) => clone(data[n].get(k)),
+        add: async (n, v) => {
+          if (data[n].has(v[KEY[n]])) throw new Error('trùng khoá');
+          return put(n, { ...v, [KEY[n]]: v[KEY[n]] ?? next[n] });
+        },
+        put,
+        del: async (n, k) => { writable(); data[n].delete(k); },
+        clear: async (n) => { writable(); data[n].clear(); },
+      });
+    } catch (e) { state = before; throw e; }
+  }
 }

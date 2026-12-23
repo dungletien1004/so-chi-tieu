@@ -1,5 +1,7 @@
 // Adapter cục bộ: thực hiện hợp đồng docs/API.md ngay trong trình duyệt, cùng kết quả và cùng thứ tự kiểm tra với server/routes.
-// `store` là lớp lưu trữ có hàm tx(mode, fn) (IndexedDB khi chạy thật, bộ nhớ khi test).
+// `store` là lớp lưu trữ có hàm tx(mode, fn) (IndexedDB khi chạy thật, bộ nhớ khi test); mọi thao tác đi qua bộ đệm cache.js.
+// Bản ghi đọc được từ `db` là của bộ đệm: không sửa tại chỗ, và chép ra trước khi trả cho giao diện.
+import { cachedStore } from './cache.js';
 import * as core from './core.js';
 import { ApiError } from './errors.js';
 import { addMonths, monthRange, today } from './format.js';
@@ -21,8 +23,7 @@ const wire = (body) => (body === undefined ? undefined : JSON.parse(JSON.stringi
 const jsonBlob = (data) => new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
 
 export function createLocalApi(store) {
-  const read = (fn) => store.tx('readonly', fn);
-  const write = (fn) => store.tx('readwrite', fn);
+  const { read, write, raw } = cachedStore(store);
 
   async function mustGet(db, name, id) {
     const key = /^\d{1,15}$/.test(id) ? Number(id) : undefined;
@@ -167,7 +168,7 @@ export function createLocalApi(store) {
     }),
 
     /* ---------- Danh mục ---------- */
-    categories: () => read(allCategories),
+    categories: () => read(async (db) => (await allCategories(db)).map((c) => ({ ...c }))),
     createCategory: (body) => write(async (db) => {
       const { value, fields } = core.checkCategory(core.requireObject(wire(body)));
       core.throwIfInvalid(fields);
@@ -190,7 +191,7 @@ export function createLocalApi(store) {
       const ofType = async () => (await allCategories(db)).filter((c) => c.type === type);
       core.checkOrder(order, await ofType());
       await applyOrder(db, 'categories', order);
-      return ofType();
+      return (await ofType()).map((c) => ({ ...c }));
     }),
     mergeCategory: (id, into_id) => write(async (db) => {
       const source = await mustGet(db, 'categories', id);
@@ -298,7 +299,7 @@ export function createLocalApi(store) {
       await purgeTrash(db);
       const items = (await db.by('transactions', 'deleted_at'))
         .sort((a, b) => (a.deleted_at < b.deleted_at ? 1 : a.deleted_at > b.deleted_at ? -1 : b.id - a.id));
-      return { items, total: items.length };
+      return { items: items.map((x) => ({ ...x })), total: items.length };
     }),
     restoreTransaction: (id) => write(async (db) => {
       const x = await mustGetTrashed(db, id);
@@ -379,6 +380,8 @@ export function createLocalApi(store) {
       core.checkResume(input.resume_from, result, old);
       core.throwIfInvalid(result.fields);
       const next = { ...old, ...result.value };
+      // Đổi ngày bắt đầu là một lịch khác, nên dấu bỏ qua của lịch cũ không còn nghĩa.
+      if (next.start_date !== old.start_date) next.last_generated = null;
       if (input.resume_from !== undefined) next.last_generated = skipBefore(next, input.resume_from);
       return present(await save(db, 'recurring', next));
     }),
@@ -425,7 +428,7 @@ export function createLocalApi(store) {
     /* ---------- CSV và sao lưu ---------- */
     exportCsv: (from, to) => read(async (db) => {
       const range = core.checkRange(from, to);
-      const list = (await db.between(range.from, range.to)).filter(core.isLive).sort(core.oldestFirst);
+      const list = (await db.between(range.from, range.to)).filter(core.isLive).reverse();
       const text = core.toCsv(list, mapById(await db.all('categories')), mapById(await db.all('wallets')));
       return new Blob([text], { type: 'text/csv;charset=utf-8' });
     }),
@@ -435,20 +438,21 @@ export function createLocalApi(store) {
       const { valid, errors } = core.readImport(csv, core.pickDefaultWallet(wallets).name);
       const now = nowIso();
       /** Tra mã theo tên, chưa có thì tạo ở cuối danh sách. */
-      const resolve = async (table, list, name, defaults) => {
-        let hit = list.find((x) => x.name === name);
-        if (!hit) {
-          hit = await insert(db, table, { ...defaults, name, sort_order: core.nextSortOrder(list), updated_at: now });
-          list.push(hit);
-        }
-        return hit.id;
+      const resolver = (table, list, defaults) => {
+        const ids = new Map(list.map((x) => [x.name, x.id]));
+        let sort_order = core.nextSortOrder(list);
+        return async (name) => {
+          if (!ids.has(name)) ids.set(name, (await insert(db, table, { ...defaults, name, sort_order: sort_order++, updated_at: now })).id);
+          return ids.get(name);
+        };
       };
-      const byType = { income: categories.filter((c) => c.type === 'income'), expense: categories.filter((c) => c.type === 'expense') };
+      const walletId = resolver('wallets', wallets, core.CSV_WALLET);
+      const categoryId = Object.fromEntries(['income', 'expense'].map((type) =>
+        [type, resolver('categories', categories.filter((c) => c.type === type), { ...core.CSV_CATEGORY, type })]));
       for (const { value, wallet, toWallet, category } of valid) {
-        const { type } = value;
-        const wallet_id = await resolve('wallets', wallets, wallet, core.CSV_WALLET);
-        const to_wallet_id = toWallet ? await resolve('wallets', wallets, toWallet, core.CSV_WALLET) : null;
-        const category_id = category ? await resolve('categories', byType[type], category, { ...core.CSV_CATEGORY, type }) : null;
+        const wallet_id = await walletId(wallet);
+        const to_wallet_id = toWallet ? await walletId(toWallet) : null;
+        const category_id = category ? await categoryId[value.type](category) : null;
         await db.add('transactions', core.makeRecord('transactions', {
           ...value, wallet_id, to_wallet_id, category_id, pending: false, created_at: now, updated_at: now,
         }));
@@ -477,7 +481,7 @@ export function createLocalApi(store) {
 
     /* ---------- Chỉ có ở chế độ trình duyệt ---------- */
     /** File sao lưu bản 1 được giữ lại lúc nâng cấp sổ, hoặc null. `wipe` xoá luôn bản này. */
-    beforeUpgrade: () => read(async (db) => {
+    beforeUpgrade: () => raw(async (db) => {
       const [old] = await db.all('old');
       return old ? jsonBlob(old) : null;
     }),

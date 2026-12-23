@@ -422,7 +422,7 @@ test('lịch cuối tháng, năm nhuận, đổi chu kỳ và resume_from qua c�
   await bad('trong POST', ['resume_from'], (a) => a.createRecurring(rule({ active: true, resume_from: '2024-03-01' })));
   const back = await ok('bật lại', (a) => a.updateRecurring(id, rule({ active: true, resume_from: '2024-04-30' })));
   assert.deepEqual([back.last_generated, back.generated_count, back.next_date, 'resume_from' in back], ['2024-03-31', 1, '2024-04-30', false]);
-  await bad('đang hoạt động', ['resume_from'], (a) => a.updateRecurring(id, rule({ active: true, resume_from: '2024-05-01' })));
+  await ok('đang chạy cũng gửi được', (a) => a.updateRecurring(id, rule({ resume_from: '2024-04-30' })));
   await ok('chạy tiếp', (a) => a.runRecurring('2025-02-28'));
   assert.deepEqual(await dates(id), ['2024-01-31', '2024-04-30', '2024-05-31', '2024-06-30']);
 
@@ -435,6 +435,94 @@ test('lịch cuối tháng, năm nhuận, đổi chu kỳ và resume_from qua c�
   }
   const kept = await ok('tạm dừng', (a) => a.updateRecurring(id, rule({ active: false })));
   assert.equal((await ok('không lùi lại', (a) => a.updateRecurring(id, rule({ active: true, resume_from: '2024-02-01' })))).last_generated, kept.last_generated);
+});
+
+test('đổi lịch của quy tắc đang chạy và đổi ngày bắt đầu', async (t) => {
+  const { ok, bad, same } = await startPair(t);
+  const base = { start_date: '2024-01-01', max_count: 12 };
+  const changes = [{ freq: 'weekly' }, { interval: 2 }, { end_date: '2024-05-31' }, { max_count: 4 }, { freq: 'daily', interval: 10 }, { freq: 'yearly' }];
+  for (let i = 0; i < changes.length * 2; i++) await ok('tạo', (a) => a.createRecurring(rule(base)));
+  await ok('chạy', (a) => a.runRecurring('2024-03-28'));
+  for (const [i, change] of changes.entries()) {
+    await ok('sinh bù', (a) => a.updateRecurring(2 * i + 1, rule({ ...base, ...change })));
+    await ok('bỏ qua', (a) => a.updateRecurring(2 * i + 2, rule({ ...base, ...change, resume_from: '2024-03-28' })));
+  }
+  await ok('sắp tới', (a) => a.upcoming('2024-01-01', '2024-12-31'));
+  await ok('chạy lại cùng ngày', (a) => a.runRecurring('2024-03-28'));
+  const list = (await ok('giao dịch', (a) => a.transactions({ limit: 500 }))).items;
+  for (let id = 2; id <= changes.length * 2; id += 2) assert.equal(list.filter((x) => x.recurring_id === id).length, 3, `quy tắc ${id} có khoản lùi ngày`);
+  await ok('chạy tiếp', (a) => a.runRecurring('2025-06-30'));
+  await bad('đang tắt', ['resume_from'], (a) => a.updateRecurring(2, rule({ ...base, active: false, resume_from: '2024-03-28' })));
+
+  const { id } = await ok('chưa sinh kỳ nào', (a) => a.createRecurring(rule({ start_date: '2030-01-31' })));
+  await ok('bỏ qua', (a) => a.updateRecurring(id, rule({ start_date: '2030-01-31', resume_from: '2030-06-15' })));
+  assert.equal((await ok('sửa khác thì giữ dấu', (a) => a.updateRecurring(id, rule({ start_date: '2030-01-31', amount: 7 })))).last_generated, '2030-05-31');
+  assert.equal((await ok('đổi ngày đầu thì xoá dấu', (a) => a.updateRecurring(id, rule({ start_date: '2030-03-10' })))).last_generated, null);
+  await ok('bỏ qua lần nữa', (a) => a.updateRecurring(id, rule({ start_date: '2030-03-10', resume_from: '2030-06-15' })));
+  assert.equal((await ok('đổi ngày đầu kèm resume_from', (a) => a.updateRecurring(id, rule({ start_date: '2030-03-20', resume_from: '2030-05-01' })))).last_generated, '2030-04-20');
+  assert.equal((await ok('đổi ngày đầu khi tạm dừng', (a) => a.updateRecurring(id, rule({ start_date: '2030-04-20', active: false })))).last_generated, null);
+  await same('danh sách', (a) => a.recurring());
+});
+
+test('nửa emoji (chuỗi bị cắt giữa ký tự): so và lưu như SQLite', async (t) => {
+  const pair = await startPair(t);
+  const { same, ok, bad, clash } = pair;
+  const [HALF, OTHER] = ['\ud83c', '\ud83d'];
+  // Khoá sao kê
+  const key = `sk1|${'a'.repeat(20)}${HALF}`;
+  assert.deepEqual(await ok('nhập', (a) => a.importTransactions([item(key), item(`sk1|${'a'.repeat(20)}${OTHER}`, { amount: 9 })])), { imported: 1, skipped: 1 });
+  assert.deepEqual(await ok('tra', (a) => a.checkImport([key])), { existing: [key], deleted: [] });
+  assert.deepEqual(await ok('force không nhập trùng', (a) => a.importTransactions([item(key)], { force: true })), { imported: 0, skipped: 1 });
+  await ok('tạo lẻ', (a) => a.createTransaction(item(`x${HALF}`, { note: `ghi chú ${HALF}` })));
+  await ok('sửa', (a) => a.updateTransaction(2, item(`y${OTHER}`, { note: `${OTHER}🍜${HALF}` })));
+  for (const q of [HALF, OTHER, '\ufffd', '🍜']) assert.equal((await same('tìm', (a) => a.transactions({ q }))).total, 1);
+  await ok('ghi chú quy tắc', (a) => a.createRecurring(rule({ note: HALF })));
+  // Tên ví, danh mục
+  assert.equal((await ok('ví', (a) => a.createWallet(wallet({ name: ` V${HALF}` })))).name, 'V\ufffd');
+  await clash('ví trùng sau chuẩn hoá', (a) => a.createWallet(wallet({ name: `V${OTHER}` })));
+  await ok('danh mục', (a) => a.createCategory({ name: `C${HALF}`, type: 'expense', color: '#123456', icon: '🐶' }));
+  await clash('danh mục trùng', (a) => a.updateCategory(1, { name: `C${OTHER}`, color: '#123456', icon: '🐶' }));
+  await same('icon hỏng', (a) => a.createCategory({ name: 'I', type: 'expense', color: '#123456', icon: HALF }));
+  for (const name of ['a\u0000b', 'A\u030a', '\ufeff Tên ', '\u200bTên']) await same('tên lạ', (a) => a.createWallet(wallet({ name })));
+  // CSV
+  const csv = `date,type,category,amount,note,wallet,to_wallet\n2024-01-01,expense,U${HALF},5,n${HALF},Y${HALF},\n2024-01-01,expense,U${OTHER},5,,Y${OTHER},\n2024-01-01,transfer,,5,,Y${HALF},Y${OTHER}\n`;
+  assert.deepEqual((await ok('CSV gộp vào một mục', (a) => a.importCsv(csv))).errors.map((e) => e.line), [4]);
+  assert.deepEqual((await ok('ví', (a) => a.wallets())).filter((w) => w.name.startsWith('Y')).map((w) => [w.name, w.balance]), [['Y\ufffd', -10]]);
+  // Khôi phục
+  const [good] = await pair.states();
+  const uid = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+  const broken = async (fields, change) => { const copy = structuredClone(good); change(copy); await bad(fields[0], fields, (a) => a.restore(JSON.stringify(copy))); };
+  const twins = (list, name) => { const n = list.length; list.push({ ...list[0], id: 901, uid: uid(1), name: `${name}${HALF}` }, { ...list[0], id: 902, uid: uid(2), name: `${name}${OTHER}` }); return n + 1; };
+  await broken([`wallets[${good.wallets.length + 1}].name`], (b) => twins(b.wallets, 'T'));
+  await broken([`categories[${good.categories.length + 1}].name`], (b) => twins(b.categories, 'T'));
+  await broken([`import_keys[${good.import_keys.length + 1}].key`], (b) => b.import_keys.push({ key: `z${HALF}`, created_at: '2024-01-01T00:00:00Z' }, { key: `z${OTHER}`, created_at: '2024-01-01T00:00:00Z' }));
+  for (const type of [{ toString: 1 }, ['expense'], null, 5]) await broken(['categories[0].type'], (b) => { b.categories = [{ ...b.categories[0], id: 999, type }]; b.transactions = []; b.budgets = []; b.recurring = []; });
+  const copy = structuredClone(good);
+  copy.transactions[0].note = HALF;
+  copy.transactions[0].import_key = `${OTHER}k`;
+  copy.wallets[0].name = `W${HALF}`;
+  await pair.restore('khôi phục có nửa emoji', copy);
+});
+
+test('sửa kết quả trả về không làm hỏng dữ liệu bên trong', async (t) => {
+  const pair = await startPair(t);
+  await fill(pair);
+  await pair.ok('nhập', (a) => a.importTransactions([item('n')]));
+  const scribble = (x) => { if (Array.isArray(x)) { x.forEach(scribble); x.length = 0; } else if (x && typeof x === 'object') for (const k of Object.keys(x)) { scribble(x[k]); x[k] = 'hỏng'; } };
+  const { local } = pair;
+  const cat = (await local.categories())[0];
+  const label = { name: cat.name, color: cat.color, icon: cat.icon };
+  for (const run of [() => local.wallets(), () => local.categories(), () => local.transactions(), () => local.trash(), () => local.recurring(), () => local.pendingTransactions(), () => local.budgets(), () => local.budgetTotal(), () => local.summary(),
+    () => local.trend(), () => local.upcoming('2024-01-01', '2024-12-31')]) scribble(await run());
+  await pair.sameState('sau khi đọc');
+  // Kết quả của thao tác ghi cũng vậy.
+  for (const run of [(a) => a.createTransaction(tx()), (a) => a.updateTransaction(1, tx()), (a) => a.updateCategory(cat.id, label), (a) => a.orderCategories('income', [13, 12, 11, 10]), (a) => a.updateWallet(2, wallet()), (a) => a.createWallet(wallet({ name: 'M' })),
+    (a) => a.orderWallets([3, 1, 2]), (a) => a.setBudget(FOOD, { monthly_limit: 8 }), (a) => a.setBudgetTotal({ monthly_limit: 9 }), (a) => a.updateRecurring(1, rule({ mode: 'confirm' })), (a) => a.restoreTransaction(4)]) {
+    pair.tick(1000);
+    scribble(await run(local));
+    await run(pair.http);
+    await pair.sameState('sau khi ghi');
+  }
 });
 
 test('kỳ sắp tới', async (t) => {

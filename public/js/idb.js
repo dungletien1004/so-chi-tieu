@@ -1,9 +1,9 @@
 // Bọc IndexedDB thành vài thao tác nhỏ. Mỗi tx là một transaction nguyên tử.
 import { ApiError } from './errors.js';
 import { t } from './i18n.js';
-import { readBackup, upgradeFromV1, upgradeToV3 } from './migrate.js';
+import { addImportKey, readBackup, upgradeFromV1 } from './migrate.js';
 
-const VERSION = 3;
+const VERSION = 4;
 const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'import_keys', 'meta', 'old'];
 const BLOCKED_MS = 4000;
 const wrap = (req) => new Promise((ok, bad) => { req.onsuccess = () => ok(req.result); req.onerror = () => bad(req.error); });
@@ -19,12 +19,6 @@ function operations(tr) {
     put: (n, value) => wrap(st(n).put(value)),
     del: (n, key) => wrap(st(n).delete(key)),
     clear: (n) => wrap(st(n).clear()),
-    /** Bản ghi có `index` bằng `key`; không truyền `key` thì mọi bản ghi có `index` khác null. */
-    by: (n, index, key) => wrap(st(n).index(index).getAll(key)),
-    between: (from, to) => {
-      const range = from && to ? IDBKeyRange.bound(from, to) : from ? IDBKeyRange.lowerBound(from) : to ? IDBKeyRange.upperBound(to) : null;
-      return wrap(st('transactions').index('date').getAll(range));
-    },
   };
 }
 
@@ -32,26 +26,23 @@ function createStores(db, tr, from) {
   const auto = { keyPath: 'id', autoIncrement: true };
   if (from < 1) {
     db.createObjectStore('categories', auto);
-    const tx = db.createObjectStore('transactions', auto);
-    tx.createIndex('date', 'date');
-    tx.createIndex('category_id', 'category_id');
+    db.createObjectStore('transactions', auto);
     db.createObjectStore('budgets', { keyPath: 'category_id' });
-    db.createObjectStore('meta', { keyPath: 'key' }); // seeded, sample, budget_total
+    db.createObjectStore('meta', { keyPath: 'key' }); // seeded, sample, budget_total, rev
   }
   if (from < 2) {
     db.createObjectStore('wallets', auto);
     db.createObjectStore('recurring', auto);
     db.createObjectStore('old', { keyPath: 'version' }); // bản sao trước khi nâng cấp
-    // null không được đánh chỉ mục, nên chỉ mục deleted_at chỉ chứa thùng rác.
-    for (const name of ['wallet_id', 'to_wallet_id', 'recurring_id', 'deleted_at']) tr.objectStore('transactions').createIndex(name, name);
   }
-  if (from < 3) {
-    db.createObjectStore('import_keys', { keyPath: 'key' });
-    tr.objectStore('transactions').createIndex('import_key', 'import_key');
-  }
+  if (from < 3) db.createObjectStore('import_keys', { keyPath: 'key' });
+  // Bản 4: mọi lần đọc đi qua cache.js nên chỉ mục chỉ còn làm chậm việc ghi. Đổi số phiên bản cũng để mã cũ, vốn không
+  // cập nhật meta 'rev', không mở được sổ này nữa: nó ghi mà tab khác không biết thì bộ đệm sẽ lệch.
+  const st = tr.objectStore('transactions');
+  for (const name of [...st.indexNames]) st.deleteIndex(name);
 }
 
-function open(name) {
+function open(name, onprogress) {
   return new Promise((ok, bad) => {
     const req = indexedDB.open(name, VERSION);
     let upgrading = false;
@@ -64,7 +55,8 @@ function open(name) {
       createStores(req.result, tr, e.oldVersion);
       if (!upgrading) return;
       // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản cũ.
-      (e.oldVersion === 1 ? upgradeFromV1 : upgradeToV3)(operations(tr)).catch((err) => {
+      const upgrade = { 1: upgradeFromV1, 2: addImportKey }[e.oldVersion];
+      upgrade?.(operations(tr), { onprogress }).catch((err) => {
         cause = err;
         try { tr.abort(); } catch { /* đã tự huỷ */ }
       });
@@ -109,9 +101,10 @@ function friendly(e) {
   return failure(t('Trình duyệt không cho lưu dữ liệu. Nếu đang ở cửa sổ ẩn danh, hãy mở bằng cửa sổ thường.'));
 }
 
-export function openStore(name = 'sochitieu') {
+/** @param onprogress (done, total) được gọi nhiều lần trong lúc nâng cấp sổ cũ, có thể kéo dài nhiều giây. */
+export function openStore(name = 'sochitieu', { onprogress } = {}) {
   let db = null;
-  const conn = () => (db ||= open(name).catch((e) => { db = null; throw e; }));
+  const conn = () => (db ||= open(name, onprogress).catch((e) => { db = null; throw e; }));
   return {
     /** fn chỉ được await các thao tác của `ops`, nếu không IndexedDB sẽ tự đóng transaction. */
     async tx(mode, fn) {

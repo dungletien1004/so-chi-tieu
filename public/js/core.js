@@ -105,10 +105,15 @@ export function isEmoji(s) {
     /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(s);
 }
 
+/** Nửa ký tự còn lại khi chuỗi bị cắt giữa một emoji thành U+FFFD, như SQLite làm khi lưu. (toWellFormed chưa có ở trình duyệt cũ.) */
+const wellFormed = (s) => s.replace(/[\ud800-\udfff]/gu, '\ufffd');
+/** Dạng của tên khi lưu và khi so trùng. */
+const cleanName = (s) => wellFormed(s.trim().normalize('NFC'));
+
 /** Tên, màu, biểu tượng: phần chung của danh mục và ví. */
 function checkLabel(input, { empty, long }) {
   const fields = {};
-  const name = typeof input.name === 'string' ? input.name.trim().normalize('NFC') : '';
+  const name = typeof input.name === 'string' ? cleanName(input.name) : '';
   if (!name) fields.name = empty;
   else if (name.length > MAX_NAME) fields.name = long;
   const colorOk = typeof input.color === 'string' && /^#[0-9a-f]{6}$/i.test(input.color);
@@ -164,7 +169,7 @@ function checkMoney(input, types) {
   const note = typeof raw === 'string' ? raw.trim() : '';
   if (typeof raw !== 'string') fields.note = t('Ghi chú phải là chữ.');
   else if (note.length > MAX_NOTE) fields.note = t('Ghi chú dài tối đa {n} ký tự.', { n: MAX_NOTE });
-  return { value: { type: input.type, amount: input.amount, note }, fields };
+  return { value: { type: input.type, amount: input.amount, note: wellFormed(note) }, fields };
 }
 
 /** Mọi trường trừ danh mục và ví, vì CSV tra hai thứ đó theo tên. */
@@ -210,7 +215,7 @@ function checkLinks(input, { findCategory, hasWallet, walletId }, value, fields)
 export function parseImportKey(raw) {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'string') return undefined;
-  const key = raw.trim();
+  const key = wellFormed(raw.trim());
   return key.length > MAX_IMPORT_KEY ? undefined : key || null;
 }
 const importKeyError = () => t('Khoá chống trùng phải là chuỗi tối đa {n} ký tự.', { n: MAX_IMPORT_KEY });
@@ -262,12 +267,12 @@ export function checkRecurring(input, refs, current) {
   return { value, fields };
 }
 
-/** resume_from chỉ có nghĩa khi yêu cầu này bật lại một quy tắc đang tạm dừng. */
+/** resume_from chỉ có nghĩa khi sửa một quy tắc và sau yêu cầu này quy tắc đang chạy. */
 export function checkResume(resumeFrom, { value, fields }, current) {
   if (resumeFrom === undefined) return;
   if (!isDate(resumeFrom)) fields.resume_from = dateError(resumeFrom);
-  else if (!fields.active && !(current?.active === false && value.active)) {
-    fields.resume_from = t('Chỉ dùng được khi bật lại khoản định kỳ đang tạm dừng.');
+  else if (!fields.active && !(current && value.active)) {
+    fields.resume_from = t('Chỉ dùng được khi sửa một khoản định kỳ đang chạy hoặc bật lại nó.');
   }
 }
 
@@ -331,8 +336,8 @@ export function checkImportItems(body, refs) {
 
 /** `ids` phải là đúng tập mã của `list`, mỗi mã một lần. */
 export function checkOrder(ids, list) {
-  const complete = Array.isArray(ids) && ids.length === list.length
-    && new Set(ids).size === ids.length && list.every((x) => ids.includes(x.id));
+  const given = new Set(Array.isArray(ids) ? ids : []);
+  const complete = Array.isArray(ids) && ids.length === list.length && given.size === ids.length && list.every((x) => given.has(x.id));
   if (!complete) throw invalid({ ids: t('Phải gồm đủ mọi mục, mỗi mục đúng một lần.') });
 }
 
@@ -377,7 +382,7 @@ function checked(read) {
   return value;
 }
 
-const fold = (text) => String(text ?? '').normalize('NFC').toLocaleLowerCase('vi');
+const fold = (text) => wellFormed(String(text ?? '')).normalize('NFC').toLocaleLowerCase('vi');
 
 export const checkFilter = (query = {}) => checked((fields) => {
   const range = queryRange(query, fields);
@@ -413,10 +418,9 @@ export const checkUpcoming = (from, to) => checked((fields) => {
 });
 
 /* ---------- Danh sách giao dịch ---------- */
-const newestFirst = (a, b) => (a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1);
-export const oldestFirst = (a, b) => newestFirst(b, a);
+export const oldestFirst = (a, b) => (a.date === b.date ? a.id - b.id : a.date < b.date ? -1 : 1);
 
-/** `f` là kết quả của checkFilter. */
+/** `list` xếp mới nhất trước; `f` là kết quả của checkFilter. */
 export function queryTransactions(list, f) {
   const hit = list.filter((x) => isLive(x) &&
     (!f.from || x.date >= f.from) && (!f.to || x.date <= f.to) && (!f.type || x.type === f.type) &&
@@ -424,7 +428,7 @@ export function queryTransactions(list, f) {
     (!f.wallet_id || x.wallet_id === f.wallet_id || x.to_wallet_id === f.wallet_id) && (!f.q || fold(x.note).includes(f.q)));
   const sum = totals(hit);
   return {
-    items: hit.sort(newestFirst).slice(f.offset, f.offset + f.limit).map(withoutDeleted),
+    items: hit.slice(f.offset, f.offset + f.limit).map(withoutDeleted),
     total: hit.length, sum_income: sum.income, sum_expense: sum.expense,
   };
 }
@@ -620,7 +624,7 @@ export function readImport(csv, defaultName) {
       continue;
     }
     const cell = (c) => cells[names.indexOf(c)] ?? '';
-    const nameCell = (c) => unescapeFormula(cell(c)).trim().normalize('NFC');
+    const nameCell = (c) => cleanName(unescapeFormula(cell(c)));
     const amount = cell('amount').trim();
     const { fields, value } = checkBase({
       date: cell('date').trim(), type: cell('type').trim(),
@@ -708,7 +712,7 @@ export function checkBackup(data) {
   };
   const names = new Set();
   const uniqueName = ({ value, fields: errors }, scope, message) => {
-    const key = `${scope}:${value.name}`;
+    const key = JSON.stringify([scope, value.name]);
     if (names.has(key)) errors.name ??= message;
     names.add(key);
   };

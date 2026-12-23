@@ -497,7 +497,6 @@ describe('định kỳ', () => {
     const extra = { active: true, resume_from: '2024-03-01' };
     await bad('POST', '/api/recurring', ruleBody(extra), 'resume_from');
     await addRule();
-    await bad('PUT', '/api/recurring/1', ruleBody(extra), 'resume_from'); // đang hoạt động sẵn
     await bad('PUT', '/api/recurring/1', ruleBody({ ...extra, active: false }), 'resume_from');
     await ok('PUT', '/api/recurring/1', ruleBody({ active: false }));
     await unchanged(async () => {
@@ -507,6 +506,38 @@ describe('định kỳ', () => {
         await bad('PUT', '/api/recurring/1', ruleBody({ active: true, resume_from: value }), 'resume_from');
       }
     });
+  });
+
+  it('đổi lịch của quy tắc đang chạy: resume_from chặn kỳ lùi ngày, không gửi thì sinh bù', async () => {
+    const start = { start_date: '2024-01-01', max_count: 6 };
+    for (let i = 0; i < 3; i++) await addRule(start);
+    assert.equal((await run('2024-03-28')).created, 9);
+    await ok('PUT', '/api/recurring/1', ruleBody({ ...start, freq: 'weekly' }));
+    const kept = await ok('PUT', '/api/recurring/2', ruleBody({ ...start, freq: 'weekly', resume_from: '2024-03-28' }));
+    assert.deepEqual([kept.last_generated, kept.generated_count, kept.next_date], ['2024-03-25', 3, '2024-04-01']);
+    // Không lùi lại: ngày tiếp tục trước kỳ cuối đã sinh thì giữ nguyên.
+    const same = await ok('PUT', '/api/recurring/3', ruleBody({ ...start, resume_from: '2024-01-15' }));
+    assert.deepEqual([same.last_generated, same.next_date], ['2024-03-01', '2024-04-01']);
+    await run('2024-03-28');
+    const dates = async (id) => (await snapshot()).transactions.filter((t) => t.recurring_id === id).map((t) => t.date);
+    assert.deepEqual((await dates(1)).slice(3), ['2024-03-04', '2024-03-11', '2024-03-18']); // còn đúng 3 kỳ theo max_count
+    assert.equal((await dates(2)).length, 3);
+    await run('2024-12-31');
+    assert.deepEqual((await dates(2)).slice(3), ['2024-04-01', '2024-04-08', '2024-04-15']); // kỳ bỏ qua không tốn max_count
+  });
+
+  it('đổi start_date khi chưa sinh kỳ nào thì xoá dấu bỏ qua cũ, trừ khi có resume_from', async () => {
+    await addRule({ active: false });
+    const put = (extra) => ok('PUT', '/api/recurring/1', ruleBody({ active: true, ...extra }));
+    assert.equal((await put({ resume_from: '2024-06-15' })).last_generated, '2024-05-31');
+    assert.equal((await put({ amount: 7 })).last_generated, '2024-05-31');
+    const moved = await put({ start_date: '2024-03-10' });
+    assert.deepEqual([moved.last_generated, moved.next_date], [null, '2024-03-10']);
+    await put({ start_date: '2024-03-10', resume_from: '2024-06-15' });
+    // Có resume_from: tính lại hoàn toàn theo lịch mới, dấu cũ (10/6) không giữ kỳ mới lại.
+    const both = await put({ start_date: '2024-03-20', resume_from: '2024-05-01' });
+    assert.deepEqual([both.last_generated, both.next_date], ['2024-04-20', '2024-05-20']);
+    assert.equal((await put({ start_date: '2024-07-01', resume_from: '2024-05-01' })).last_generated, null);
   });
 
   it('chế độ confirm: chờ xác nhận, sửa, xác nhận, bỏ qua', async () => {

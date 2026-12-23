@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createLocalApi } from '../public/js/api-local.js';
 import { newUid } from '../public/js/core.js';
-import { upgradeFromV1, upgradeToV3 } from '../public/js/migrate.js';
+import { upgradeFromV1, addImportKey } from '../public/js/migrate.js';
 import * as browser from '../public/js/schedule.js';
 import { createApp } from '../server/app.js';
 import { openDb } from '../server/db.js';
@@ -36,7 +36,7 @@ const read = async (blob) => { const { exported_at: _, ...data } = JSON.parse(aw
 test('nâng cấp: ví Tiền mặt, mọi giao dịch vào ví đó, sinh uid, không mất con số nào', async () => {
   const before = v1();
   const store = memStore(before);
-  await store.tx('readwrite', (db) => upgradeFromV1(db, stamp));
+  await store.tx('readwrite', (db) => upgradeFromV1(db, { now: stamp }));
   const api = createLocalApi(store);
   await api.init();
 
@@ -123,12 +123,12 @@ test('nâng cấp hỏng ở bất kỳ bước nào thì sổ bản 1 còn nguy
 
 test('từ bản 2 lên 3: chỉ thêm import_key null; hỏng giữa chừng thì còn nguyên', async () => {
   const seed = memStore(v1());
-  await seed.tx('readwrite', (db) => upgradeFromV1(db, stamp));
+  await seed.tx('readwrite', (db) => upgradeFromV1(db, { now: stamp }));
   const tables = await seed.tx('readonly', async (db) => Object.fromEntries(await Promise.all(['wallets', 'categories', 'transactions', 'budgets', 'meta', 'old'].map(async (n) => [n, await db.all(n)]))));
   const before = { ...tables, transactions: tables.transactions.map(({ import_key, ...x }, i) => ({ ...x, deleted_at: i ? null : stamp, pending: i === 1 })) };
   for (const broken of [true, false]) {
     const store = memStore(before);
-    const run = store.tx('readwrite', (db) => upgradeToV3(broken ? { ...db, put: async (n, x) => { if (x.id === 9) throw new Error('hỏng'); return db.put(n, x); } } : db));
+    const run = store.tx('readwrite', (db) => addImportKey(broken ? { ...db, put: async (n, x) => { if (x.id === 9) throw new Error('hỏng'); return db.put(n, x); } } : db));
     if (broken) await assert.rejects(run, /hỏng/); else await run;
     const after = await store.tx('readonly', (db) => db.all('transactions'));
     assert.deepEqual(after, broken ? before.transactions : before.transactions.map((x) => ({ ...x, import_key: null })));

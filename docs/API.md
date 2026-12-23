@@ -62,7 +62,7 @@ budgets(category_id INTEGER PK FK, monthly_limit INTEGER > 0)   -- hạn mức �
 
 - Tiền tố `/api`. JSON UTF-8 cả request và response.
 - Lỗi: status 4xx/5xx với body `{ "error": { "code": "VALIDATION|NOT_FOUND|CONFLICT|INTERNAL", "message": "thông báo tiếng Việt", "fields": { "amount": "..." } } }` (`fields` chỉ có khi VALIDATION).
-- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import`, `/api/restore`, `/api/transactions/import` và `/api/transactions/import/check` là 32 MB (vượt -> 413). Chỉ server có giới hạn này; chế độ trình duyệt không giới hạn kích thước.
+- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import`, `/api/transactions/import` và `/api/transactions/import/check` là 32 MB, `/api/restore` là 128 MB (vượt -> 413). Chỉ server có giới hạn này; chế độ trình duyệt không giới hạn kích thước.
 - Đối tượng Category: `{ id, name, type, color, icon }`.
 - Đối tượng Transaction: `{ id, date, type, amount, category_id, note, created_at }`.
 
@@ -216,7 +216,7 @@ Xoá danh mục: 409 nếu còn giao dịch **chưa xoá** hoặc quy tắc đ�
 |---|---|---|
 | GET | `/api/recurring` | `Recurring[]`, mỗi cái có thêm `next_date` (null nếu đã hết) |
 | POST | `/api/recurring` | 201. Validate theo bảng quy tắc loại giao dịch (không có adjustment) |
-| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400). Khi bật lại (`active` false → true) nhận thêm `resume_from?` để bỏ qua các kỳ trong lúc tạm dừng |
+| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400). Nhận thêm `resume_from?` khi quy tắc đang chạy hoặc đang được bật lại, để bỏ qua các kỳ lùi ngày do tạm dừng hay do đổi lịch |
 | DELETE | `/api/recurring/:id` | 204; giao dịch đã sinh được giữ, `recurring_id` của chúng thành null; giao dịch pending của quy tắc bị xoá |
 | POST | `/api/recurring/run` | body `{ today: 'YYYY-MM-DD' }` -> `{ created, pending }` (số giao dịch tạo mới trong lần gọi này, và tổng số đang pending). Idempotent. Mỗi lần tối đa 1000 kỳ mỗi quy tắc: client gọi lặp tới khi `created = 0` |
 | GET | `/api/recurring/upcoming?from&to` | `[{ recurring_id, date, type, amount, category_id, wallet_id, to_wallet_id, note }]` các kỳ **chưa sinh** trong khoảng (tối đa 366 ngày, 500 phần tử), tăng dần theo ngày |
@@ -248,6 +248,10 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - Ví mặc định = ví `archived = false` có `sort_order` nhỏ nhất, bằng nhau thì id nhỏ nhất. Dùng khi POST không gửi `wallet_id` hoặc gửi `null`.
 - Body rỗng chỉ dùng được ở `POST /transactions/:id/confirm` (JSON `null` cũng được coi là rỗng) và `POST /trash/:id/restore`. Endpoint khác cần body mà nhận body rỗng, không phải JSON, hoặc không phải đối tượng: 400 `VALIDATION` với `fields` rỗng.
 - `updated_at` đổi ở mọi lần ghi, gồm xoá mềm, khôi phục, gộp, xác nhận, và khi `run` cập nhật quy tắc. Riêng hai endpoint `order` chỉ ghi những dòng thực sự đổi `sort_order`.
+- **Chuẩn hoá chữ**, áp dụng như nhau cho API, CSV và restore, trước khi so trùng, đo độ dài và lưu:
+  - Tên ví và danh mục: cắt khoảng trắng hai đầu → NFC → `toWellFormed()` (nửa emoji còn lại khi chuỗi bị cắt giữa ký tự thành U+FFFD, đúng như SQLite lưu).
+  - `import_key`: cắt khoảng trắng → `toWellFormed()`, không NFC. `note`: cắt khoảng trắng, đo độ dài, rồi nửa emoji cũng thành U+FFFD khi lưu.
+  - Vì vậy hai tên hoặc hai khoá chỉ khác nhau ở nửa emoji là **một**: tạo tên thứ hai thì 409; CSV gộp vào cùng một mục; trong một lô `import` chỉ dòng đầu được nhập; restore báo (`name`) hoặc (`key`) ở bản ghi sau.
 - Mã hợp lệ: số nguyên từ 1 đến 99.999.999.999.999. Vượt giới hạn trong body hoặc file backup là lỗi ở trường đó; trong backup, `sort_order` và `generated_count` cũng có cùng giới hạn trên.
 - Mã tự cấp luôn lớn hơn mọi mã từng có trong bảng đó, kể cả mã đã xoá và mã có trước khi restore.
 - PUT/DELETE theo id: 404 → lỗi trường → 409.
@@ -262,7 +266,7 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 ### Ví
 - POST, PUT và `order` đều trả ví kèm `balance`.
 - Ví mới: `sort_order` = lớn nhất + 1, `archived = false`. POST vẫn kiểm tra kiểu của `archived` nếu có gửi, nhưng không dùng giá trị.
-- `name` cắt khoảng trắng hai đầu và chuẩn hoá NFC rồi mới so trùng (phân biệt hoa thường). Trùng: 409.
+- `name` được chuẩn hoá theo "Chuẩn hoá chữ" ở trên rồi mới so trùng (phân biệt hoa thường). Trùng: 409.
 - PUT: 404 → lỗi trường → 409 trùng tên → 409 lưu trữ ví cuối cùng còn hoạt động. Lưu lại một ví vốn đã lưu trữ thì không lỗi.
 - DELETE: 404 → 409 nếu không còn ví **đang hoạt động** nào khác (còn ví đã lưu trữ cũng không tính) → 409 nếu còn giao dịch chưa xoá, gồm cả pending, dùng ví làm ví đi hoặc ví đến → 409 nếu có quy tắc định kỳ dùng ví.
 - Ghi giao dịch vào ví đã lưu trữ vẫn được khi gửi rõ `wallet_id`; giao diện tự ẩn ví đó khỏi danh sách chọn.
@@ -334,13 +338,14 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - `upcoming`: phải có cả (`from`) và (`to`); (`to`) nếu trước `from`, hoặc khoảng dài hơn 366 ngày tính cả hai đầu. Sắp theo ngày, rồi `recurring_id`, sau đó cắt còn 500. `max_count` tính cả các kỳ chưa sinh nằm trước `from`.
 - DELETE: xoá hẳn khoản pending của quy tắc. Giao dịch còn lại, kể cả trong thùng rác, có `recurring_id` null nhưng giữ `occurrence_date`.
 
-#### Bật lại quy tắc: `resume_from`
-- PUT chuyển `active` từ false sang true nhận thêm `resume_from: 'YYYY-MM-DD'`. Mọi kỳ chưa sinh có ngày **trước** `resume_from` bị bỏ qua; kỳ rơi đúng `resume_from` vẫn được sinh.
-- Không gửi `resume_from` thì `run` sau đó **sinh bù mọi kỳ trong lúc tạm dừng**. Giao diện nên gửi ngày hôm nay, trừ khi người dùng chọn sinh bù.
-- Cách tính (hàm `skipBefore`): `last_generated` = kỳ cuối cùng có ngày < `resume_from`, tính theo lịch **sau khi áp các thay đổi trong cùng yêu cầu PUT**, và không bao giờ lùi so với giá trị cũ. Không có kỳ nào như vậy thì giữ nguyên. Phép tính này không xét `end_date` và `max_count`.
+#### Bỏ qua kỳ lùi ngày: `resume_from`
+- Mọi PUT mà sau đó quy tắc có `active = true` (đang chạy sẵn hoặc vừa bật lại) nhận thêm `resume_from: 'YYYY-MM-DD'`. Mọi kỳ chưa sinh có ngày **trước** `resume_from` bị bỏ qua; kỳ rơi đúng `resume_from` vẫn được sinh.
+- Không gửi `resume_from` thì `run` sau đó **sinh bù mọi kỳ chưa sinh**: các kỳ trong lúc tạm dừng, và cả các kỳ lùi ngày xuất hiện do đổi `freq`, `interval`, `end_date` hoặc `max_count`. Ví dụ: hằng tháng từ 1/1, ngày 28/3 đổi sang hằng tuần thì lần `run` kế tiếp sinh ngay các kỳ 4, 11, 18, 25/3. Giao diện nên gửi ngày hôm nay khi bật lại và khi người dùng đổi lịch, trừ khi họ chọn sinh bù.
+- **Đổi `start_date`** (chỉ được khi `generated_count = 0`) xoá dấu bỏ qua cũ: `last_generated` về null, nên các kỳ của lịch mới được sinh từ đầu. Nếu cùng yêu cầu có `resume_from` thì `last_generated` tính lại hoàn toàn theo lịch mới và `resume_from`, không xét dấu cũ.
+- Cách tính (hàm `skipBefore`): `last_generated` = kỳ cuối cùng có ngày < `resume_from`, tính theo lịch **sau khi áp các thay đổi trong cùng yêu cầu PUT**, và không bao giờ lùi so với giá trị cũ (trừ khi đổi `start_date`, như trên). Không có kỳ nào như vậy thì giữ nguyên. Phép tính này không xét `end_date` và `max_count`.
 - `generated_count` không đổi, nên kỳ bỏ qua không tiêu hao `max_count`. Hệ quả: `last_generated` có thể khác null khi `generated_count = 0`.
 - Ví dụ: hằng tháng từ 31/1/2024, `max_count` 4, đã sinh kỳ 31/1, tạm dừng, bật lại với `resume_from: '2024-04-30'` → `last_generated` = 2024-03-31, `next_date` = 2024-04-30, và còn sinh đúng 3 kỳ: 30/4, 31/5, 30/6.
-- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi yêu cầu không phải đang bật lại: gửi trong POST, quy tắc vốn đang hoạt động, hoặc `active` sau yêu cầu vẫn là false. Nếu chính `active` sai kiểu thì không xét việc có đang bật lại hay không: `resume_from` đúng định dạng chỉ báo (`active`), sai định dạng báo cả (`active`) và (`resume_from`).
+- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi gửi trong POST, hoặc khi `active` sau yêu cầu là false. Nếu chính `active` sai kiểu thì không xét điều kiện về `active`: `resume_from` đúng định dạng chỉ báo (`active`), sai định dạng báo cả (`active`) và (`resume_from`).
 - `resume_from` không được lưu và không có trong phản hồi.
 
 ### CSV
@@ -371,10 +376,10 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
   - Restore bản 1 xoá sạch danh sách. Phản hồi của restore không đếm `import_keys`.
 - `deleted_at` được đổi về UTC (`toISOString()`) khi lưu.
 - Bản 1: chỉ đọc các trường của bản 1; trường lạ như `wallet_id`, `deleted_at`, `import_key` bị bỏ qua, không báo lỗi. Ví mặc định có id 1; `uid` sinh mới; `updated_at` của giao dịch = `created_at` của nó; `budget_total` và mọi quy tắc định kỳ hiện có bị xoá. Loại giao dịch ngoài `income`/`expense` là lỗi (`transactions[i].type`).
-- Giới hạn 32 MB của `/api/restore` ứng với khoảng 100.000 giao dịch ở định dạng bản 2 (ghi chú ngắn). Lớn hơn thì server trả 413; chế độ trình duyệt vẫn nhận.
+- Giới hạn 128 MB của `/api/restore` ứng với khoảng 280.000 giao dịch có khoá sao kê (100.000 giao dịch là khoảng 45 MB). Lớn hơn thì server trả 413; chế độ trình duyệt vẫn nhận.
 
 ### Nâng cấp dữ liệu từ bản cũ
 - Từ schema 2 (chưa có khoá chống trùng) lên 3: mọi `import_key` là null, `import_keys` rỗng, không đổi gì khác. Số phiên bản schema này là của kho dữ liệu; `version` của file backup vẫn là 2.
 - Từ bản 1: giữ nguyên id và mọi trường cũ; `updated_at` của giao dịch = `created_at`; ví, `uid`, `sort_order` như mô tả ở trên.
-- Trình duyệt: IndexedDB dùng cùng số phiên bản (1, 2, 3) và nâng cấp trong một transaction `versionchange`; lỗi ở đâu thì sổ cũ còn nguyên. Khi đi từ bản 1, dữ liệu cũ được giữ thêm dưới dạng file backup bản 1 cho tới khi người dùng xoá sạch dữ liệu.
-- Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v<phiên bản cũ>.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v2.bak`). Bản chép đã có thì không ghi đè. Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.
+- Trình duyệt: IndexedDB có số phiên bản riêng, 1 đến 3 trùng với server, 4 chỉ bỏ các chỉ mục không còn dùng và không đổi dữ liệu. Mã cũ không mở được sổ bản 4 nên không thể ghi mà tab mới không biết. Nâng cấp trong một transaction `versionchange`; lỗi ở đâu thì sổ cũ còn nguyên. Khi đi từ bản 1, dữ liệu cũ được giữ thêm dưới dạng file backup bản 1 cho tới khi người dùng xoá sạch dữ liệu.
+- Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v<phiên bản cũ>.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v2.bak`). Bản chép đã có thì không bao giờ ghi đè: nội dung giống hệt thì không chép thêm, khác (người dùng đã quay về bản cũ và ghi tiếp) thì bản mới mang số: `.2.bak`, `.3.bak`… Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.

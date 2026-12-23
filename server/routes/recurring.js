@@ -18,17 +18,19 @@ function requireRule(db, id) {
   return rule;
 }
 
-/** resume_from chỉ có nghĩa khi yêu cầu này chuyển quy tắc từ tạm dừng sang hoạt động. */
+/** resume_from chỉ có nghĩa khi sửa một quy tắc và sau yêu cầu này quy tắc đang hoạt động. */
 function parseBody(body, refs, current) {
   const { value, fields } = checkRecurring(requireObject(body), refs, current);
   const { resume_from: resumeFrom } = body;
   if (resumeFrom !== undefined) {
     if (!isDate(resumeFrom)) fields.resume_from = 'Ngày tiếp tục không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
-    else if (!fields.active && !(current?.active === false && value.active)) {
-      fields.resume_from = 'Chỉ dùng được khi bật lại khoản định kỳ đang tạm dừng.';
+    else if (!fields.active && !(current && value.active)) {
+      fields.resume_from = 'Chỉ dùng được khi sửa một khoản định kỳ đang chạy hoặc bật lại nó.';
     }
   }
   throwIfInvalid(fields);
+  // Đổi ngày bắt đầu là một lịch khác (chỉ được khi chưa sinh kỳ nào), nên dấu bỏ qua của lịch cũ không còn nghĩa.
+  if (current && value.start_date !== current.start_date) value.last_generated = null;
   if (resumeFrom !== undefined) value.last_generated = skipBefore({ ...current, ...value }, resumeFrom);
   return value;
 }
