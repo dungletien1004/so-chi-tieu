@@ -5,7 +5,7 @@
 ![Overview on a computer in light colours and on a phone in dark: income minus expenses, a calendar of daily spending, and where the money went](docs/screenshots/bia-en.webp)
 
 <!-- dat-link:thu -->
-*There is no online version to try yet. For now you can [run it on your computer](#run-it-on-your-computer).*
+**[Open your book](https://dungletien1004.github.io/so-chi-tieu/)** · [About page](https://dungletien1004.github.io/so-chi-tieu/about.html)
 <!-- /dat-link -->
 
 [Tiếng Việt](README.md)

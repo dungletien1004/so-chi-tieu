@@ -9,7 +9,7 @@
 ![Tổng quan trên máy tính, màu sáng, và trên điện thoại, màu tối: thu trừ chi còn lại bao nhiêu, lịch chi từng ngày, tiền vào đâu](docs/screenshots/bia-vi.webp)
 
 <!-- dat-link:thu -->
-*Chưa có bản dùng thử trên mạng. Lúc này bạn có thể [chạy trên máy mình](#chạy-trên-máy-mình).*
+**[Mở sổ ngay](https://dungletien1004.github.io/so-chi-tieu/)** · [Trang giới thiệu](https://dungletien1004.github.io/so-chi-tieu/gioi-thieu.html)
 <!-- /dat-link -->
 
 [English](README.en.md)
