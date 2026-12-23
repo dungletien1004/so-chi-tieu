@@ -111,3 +111,113 @@ budgets(category_id INTEGER PK FK, monthly_limit INTEGER > 0)   -- hạn mức �
 ### Tĩnh
 - Mọi path không bắt đầu bằng `/api` -> phục vụ file trong `public/` (chống path traversal, đúng Content-Type, `index.html` cho `/`). Không tìm thấy -> 404.
 - `/api/*` không khớp -> 404 JSON.
+
+---
+
+# Phiên bản 2 của hợp đồng (ví, chuyển khoản, thùng rác, định kỳ)
+
+Phần này **bổ sung và ghi đè** phần trên khi có khác biệt. Cả hai adapter (server và trình duyệt) phải cho cùng kết quả. Căn cứ: nghiên cứu người dùng — số dư sai và chuyển khoản bị tính thành thu/chi là lý do mất niềm tin hàng đầu; xoá nhầm không hoàn tác được; nhập lặp lại các khoản cố định gây bỏ cuộc.
+
+## Nguyên tắc
+
+- Số dư ví **luôn tính lại từ giao dịch**, không lưu số cộng dồn.
+- Chuyển khoản là **một bản ghi**, không bao giờ tính vào thu, chi, ngân sách, báo cáo.
+- Người chỉ dùng một ví không phải làm thêm thao tác nào: `wallet_id` bỏ trống thì dùng ví mặc định (ví chưa lưu trữ có `sort_order` nhỏ nhất).
+- Di trú không mất dữ liệu: DB/IndexedDB phiên bản 1 mở bằng mã mới thì tự nâng cấp (tạo ví "Tiền mặt", gán mọi giao dịch cũ vào đó, sinh `uid`). File backup `version: 1` và CSV 5 cột cũ vẫn nhập được.
+- Mọi bản ghi của `categories`, `wallets`, `transactions`, `recurring` có thêm `uid` (UUID v4, duy nhất, bất biến) và `updated_at` (ISO, đổi mỗi lần ghi). Hai trường này phục vụ gộp dữ liệu giữa hai máy về sau; client không gửi lên khi tạo/sửa.
+
+## Mô hình dữ liệu bổ sung
+
+```
+wallets(id, uid, name UNIQUE ≤50, type 'cash'|'bank'|'ewallet'|'card'|'other', icon (1 emoji), color '#rrggbb',
+        initial_balance INTEGER (âm được, |x| ≤ 10^12), sort_order INTEGER, archived 0|1,
+        include_in_total 0|1, updated_at)
+categories  + uid, sort_order INTEGER, hidden 0|1, updated_at
+transactions + uid, updated_at, wallet_id FK NOT NULL, to_wallet_id FK NULL, deleted_at ISO NULL,
+               pending 0|1, recurring_id NULL, occurrence_date NULL
+             type: 'income'|'expense'|'transfer'|'adjustment'
+recurring(id, uid, type 'income'|'expense'|'transfer', amount > 0, category_id NULL, wallet_id, to_wallet_id NULL,
+          note, freq 'daily'|'weekly'|'monthly'|'yearly', interval INTEGER 1..365, start_date,
+          end_date NULL, max_count NULL (1..1000), mode 'auto'|'confirm', active 0|1,
+          last_generated DATE NULL, generated_count INTEGER, updated_at)
+budget_total(monthly_limit INTEGER > 0)   -- tối đa một dòng
+```
+
+Quy tắc theo loại giao dịch:
+
+| type | amount | category_id | wallet_id | to_wallet_id |
+|---|---|---|---|---|
+| income / expense | nguyên > 0 | bắt buộc, cùng type | ví | phải null |
+| transfer | nguyên > 0 | phải null | ví đi | ví đến, khác ví đi |
+| adjustment | nguyên ≠ 0 (có dấu) | phải null | ví | phải null |
+
+Số dư ví = `initial_balance` + thu − chi + chuyển đến − chuyển đi + tổng adjustment, chỉ tính giao dịch **không** `deleted_at` và **không** `pending`.
+
+Giao dịch đã xoá (trong thùng rác) và giao dịch `pending` bị loại khỏi **mọi** danh sách, tổng, số dư, ngân sách, báo cáo, CSV — trừ các endpoint dành riêng cho chúng.
+
+Đối tượng Transaction v2: `{ id, uid, date, type, amount, category_id, wallet_id, to_wallet_id, note, pending, recurring_id, occurrence_date, created_at, updated_at }` (thêm `deleted_at` khi trả từ thùng rác).
+Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at }`. `GET /api/categories` sắp theo type, sort_order, name. Danh mục `hidden` vẫn được trả về (giao diện tự ẩn khỏi lưới chọn).
+
+## Endpoint mới / thay đổi
+
+### Ví
+| Method | Path | Ghi chú |
+|---|---|---|
+| GET | `/api/wallets` | `Wallet[]` theo sort_order, mỗi ví có thêm `balance` |
+| POST | `/api/wallets` | `{name,type,icon,color,initial_balance?=0,include_in_total?=true}` -> 201 |
+| PUT | `/api/wallets/:id` | như POST + `archived?` . Không được lưu trữ ví cuối cùng còn hoạt động (409) |
+| PUT | `/api/wallets/order` | `{ids:[...]}` đủ mọi ví -> `Wallet[]` |
+| DELETE | `/api/wallets/:id` | 204; 409 nếu còn giao dịch chưa xoá hoặc quy tắc định kỳ dùng ví, hoặc là ví cuối cùng. Giao dịch của ví đang nằm trong thùng rác thì bị xoá hẳn theo. |
+
+### Giao dịch (thay đổi)
+- `POST/PUT` nhận thêm `wallet_id?`, `to_wallet_id?` theo bảng quy tắc trên.
+- `GET /api/transactions` thêm lọc `wallet_id` (khớp `wallet_id` hoặc `to_wallet_id`); `type` nhận cả 4 giá trị. `sum_income`/`sum_expense` chỉ cộng income/expense.
+- `DELETE /api/transactions/:id` giờ là **xoá mềm** (đặt `deleted_at`) -> 204. Riêng giao dịch `pending` thì xoá hẳn (nghĩa là "bỏ qua kỳ này").
+- `POST /api/transactions/bulk` body `{ ids: number[] (1..1000), action: 'delete'|'set_category'|'set_wallet', category_id?, wallet_id? }` -> `{ affected }`. Nguyên tử: một id không tồn tại/đã xoá, hoặc `set_category` gặp giao dịch khác type với danh mục, hoặc `set_wallet` làm transfer có hai ví trùng nhau -> 400, không đổi gì.
+- `POST /api/transactions/:id/confirm` body tuỳ chọn `{ amount?, date? }` -> Transaction với `pending: false`. 409 nếu không pending.
+- `GET /api/transactions/pending` -> `Transaction[]` theo date tăng dần.
+
+### Thùng rác
+| Method | Path | Ghi chú |
+|---|---|---|
+| GET | `/api/trash` | `{ items: Transaction[] (có deleted_at), total }` mới xoá trước |
+| POST | `/api/trash/:id/restore` | -> Transaction. 409 nếu danh mục/ví của nó không còn |
+| DELETE | `/api/trash/:id` | xoá hẳn, 204 |
+| DELETE | `/api/trash` | xoá hẳn tất cả, 204 |
+
+Mục trong thùng rác quá 30 ngày bị xoá hẳn tự động (khi khởi động và khi gọi `GET /api/trash`).
+Xoá danh mục: 409 nếu còn giao dịch **chưa xoá** hoặc quy tắc định kỳ dùng nó; giao dịch của nó trong thùng rác bị xoá hẳn theo.
+
+### Danh mục (bổ sung)
+- `PUT /api/categories/:id` nhận thêm `hidden?`.
+- `PUT /api/categories/order` body `{ type, ids: [...] }` (đủ mọi danh mục của type đó) -> `Category[]` của type đó.
+- `POST /api/categories/:id/merge` body `{ into_id }` (cùng type, khác id) -> `{ moved }`: chuyển mọi giao dịch (kể cả trong thùng rác và pending) và quy tắc định kỳ sang danh mục đích, xoá danh mục nguồn cùng hạn mức của nó. Nguyên tử.
+
+### Ngân sách (bổ sung)
+- `GET /api/budgets/total?month=` -> `{ monthly_limit: number|null, spent }` (`spent` = tổng chi tháng đó, mọi danh mục).
+- `PUT /api/budgets/total` `{monthly_limit}` -> `{monthly_limit}`; `DELETE /api/budgets/total` -> 204.
+
+### Báo cáo (thay đổi)
+- `summary` và `trend` nhận thêm `wallet_id?` để chỉ tính thu/chi của một ví. Transfer và adjustment không bao giờ xuất hiện trong báo cáo.
+
+### Định kỳ
+| Method | Path | Ghi chú |
+|---|---|---|
+| GET | `/api/recurring` | `Recurring[]`, mỗi cái có thêm `next_date` (null nếu đã hết) |
+| POST | `/api/recurring` | 201. Validate theo bảng quy tắc loại giao dịch (không có adjustment) |
+| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400) |
+| DELETE | `/api/recurring/:id` | 204; giao dịch đã sinh được giữ, `recurring_id` của chúng thành null; giao dịch pending của quy tắc bị xoá |
+| POST | `/api/recurring/run` | body `{ today: 'YYYY-MM-DD' }` -> `{ created, pending }` (số giao dịch tạo mới trong lần gọi này, và tổng số đang pending). Idempotent. |
+| GET | `/api/recurring/upcoming?from&to` | `[{ recurring_id, date, type, amount, category_id, wallet_id, to_wallet_id, note }]` các kỳ **chưa sinh** trong khoảng (tối đa 366 ngày, 500 phần tử), tăng dần theo ngày |
+
+Quy tắc lịch (phải giống nhau từng ngày ở hai adapter):
+- Kỳ thứ n (n = 0, 1, 2…) tính **từ `start_date`**, không cộng dồn từ kỳ trước: daily = start + n·interval ngày; weekly = start + 7·n·interval ngày; monthly = cùng ngày-trong-tháng của start sau n·interval tháng, nếu tháng đó không có ngày ấy thì lấy ngày cuối tháng (31/1 → 28/2 → 31/3); yearly tương tự với 29/2 → 28/2 ở năm không nhuận.
+- Hết khi vượt `end_date` (bao gồm) hoặc đủ `max_count` kỳ.
+- `run` sinh **mọi** kỳ có ngày ≤ `today` và > `last_generated` (tối đa 1000 kỳ mỗi quy tắc mỗi lần), cập nhật `last_generated`, `generated_count`. Quy tắc `active = 0` không sinh và không tính upcoming. Giao dịch sinh ra có `recurring_id`, `occurrence_date`, `date = occurrence_date`, `pending = (mode === 'confirm')`.
+- `next_date` = kỳ đầu tiên chưa sinh.
+
+### CSV & sao lưu (thay đổi)
+- Export cột: `date,type,category,amount,note,wallet,to_wallet`. Transfer/adjustment để trống `category`; adjustment có `amount` có dấu.
+- Import nhận cả header 5 cột cũ (ví mặc định). Tên ví chưa có thì tự tạo (type `other`, icon 👛, màu `#64748b`, số dư ban đầu 0).
+- Backup `version: 2`: `{ version: 2, exported_at, wallets, categories, transactions (kể cả thùng rác và pending, đủ mọi trường), budgets, budget_total: number|null, recurring }`.
+- Restore nhận `version` 1 hoặc 2. Bản 1: tạo ví mặc định, gán mọi giao dịch vào đó, sinh `uid`. Trả `{ wallets, categories, transactions, budgets, recurring }` (số lượng).
