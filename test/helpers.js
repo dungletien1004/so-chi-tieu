@@ -7,6 +7,8 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 
 export async function startApi(db = openDb(':memory:')) {
   const server = createApp({ db });
+  // Máy đang bận thì khoảng nghỉ giữa hai lần gọi dễ vượt 5 giây mặc định, và fetch dùng lại đúng kết nối vừa bị đóng.
+  server.keepAliveTimeout = 120_000;
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const base = `http://127.0.0.1:${server.address().port}`;
 

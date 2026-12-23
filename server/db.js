@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { inserter, nowIso } from './records.js';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const TRASH_DAYS = 30;
 
 export const DEFAULT_CATEGORIES = [
@@ -116,6 +116,7 @@ function migrate(db, path) {
     if (version > 0 && version < SCHEMA_VERSION && path !== ':memory:') copyBeforeUpgrade(path, version);
     if (version < 1) createV1(db);
     if (version < 2) upgradeToV2(db);
+    if (version < 3) upgradeToV3(db);
     if (db.prepare('SELECT COUNT(*) AS n FROM categories').get().n === 0) seedCategories(db);
   });
   db.exec('PRAGMA foreign_keys = ON');
@@ -273,6 +274,18 @@ function upgradeToV2(db) {
     throw new Error('Không nâng cấp được: dữ liệu có liên kết hỏng. File được giữ nguyên.');
   }
   db.exec('PRAGMA user_version = 2');
+}
+
+/** Khoá chống trùng của giao dịch nhập từ sao kê ngân hàng. */
+function upgradeToV3(db) {
+  db.exec(`
+    ALTER TABLE transactions ADD COLUMN import_key TEXT;
+    CREATE TABLE import_keys (
+      key        TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    ) WITHOUT ROWID;
+    PRAGMA user_version = 3;
+  `);
 }
 
 function assertSameRows(db, before, after, columns) {
