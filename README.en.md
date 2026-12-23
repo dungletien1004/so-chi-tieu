@@ -44,7 +44,7 @@ The pictures show the sample book, which you can also open from the first screen
 
 ## Run it on your computer
 
-You need [Node.js](https://nodejs.org) 22.13 or later; 24 is recommended. There are no packages to install.
+You need [Node.js](https://nodejs.org) 24 or later. There are no packages to install.
 
 1. Get the source: use **Code → Download ZIP** on this page and unzip it, or `git clone`.
 2. Open a terminal in that folder and run:

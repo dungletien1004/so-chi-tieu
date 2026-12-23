@@ -4,7 +4,7 @@
 
 ## Ràng buộc chung
 
-- Node.js >= 22.13, **không có dependency npm nào** (chỉ module built-in: `node:http`, `node:sqlite`, `node:test`, `node:fs`, `node:path`...).
+- Node.js >= 24, **không có dependency npm nào** (chỉ module built-in: `node:http`, `node:sqlite`, `node:test`, `node:fs`, `node:path`...).
 - ES modules (`"type": "module"` trong package.json).
 - Frontend: HTML/CSS/JS thuần, không build step, không CDN, không font/ảnh tải từ mạng (chạy offline).
 - Ngôn ngữ giao diện: tiếng Việt. Tiền tệ: VND, số nguyên (không có phần thập phân).

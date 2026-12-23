@@ -51,7 +51,7 @@ Ghi rõ máy và trình duyệt, các bước dẫn tới lỗi, và bạn mong 
 
 ## Chạy và test
 
-Cần Node.js 22.13 trở lên, nên dùng 24 (bản CI dùng). Không có bước cài gói.
+Cần Node.js 24 trở lên (bản CI dùng). Không có bước cài gói.
 
 | Lệnh | Để làm gì |
 |---|---|
@@ -121,7 +121,7 @@ Five to ten transactions are enough. If you are unsure about masking, send only 
 
 ### Code
 
-Node.js 22.13+ (24 recommended), nothing to install. `npm start` runs the app, `npm test` runs every test.
+Node.js 24+, nothing to install. `npm start` runs the app, `npm test` runs every test.
 
 - No dependencies, no build step, nothing loaded from other sites.
 - Never put user data in `innerHTML`; use `h()` from `public/js/dom.js`.

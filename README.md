@@ -48,7 +48,7 @@ Số liệu trong ảnh là sổ mẫu. Bạn cũng xem được sổ mẫu đó
 
 ## Chạy trên máy mình
 
-Cần [Node.js](https://nodejs.org) 22.13 trở lên, nên dùng bản 24. Không phải cài thêm gói nào.
+Cần [Node.js](https://nodejs.org) 24 trở lên. Không phải cài thêm gói nào.
 
 1. Tải mã nguồn: bấm **Code → Download ZIP** trên trang này rồi giải nén, hoặc dùng `git clone`.
 2. Mở cửa sổ dòng lệnh trong thư mục đó và chạy:
