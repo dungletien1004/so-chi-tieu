@@ -21,6 +21,7 @@ const FREQS = ['daily', 'weekly', 'monthly', 'yearly'];
 const MODES = ['auto', 'confirm'];
 export const MAX_NAME = 50;
 export const MAX_NOTE = 500;
+const MAX_IMPORT_KEY = 300;
 const MAX_ID = 99_999_999_999_999;
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 export const isType = (v) => TYPES.includes(v);
@@ -36,7 +37,7 @@ export const COLUMNS = {
   wallets: ['id', 'uid', 'name', 'type', 'icon', 'color', 'initial_balance', 'sort_order', 'archived', 'include_in_total', 'updated_at'],
   categories: ['id', 'uid', 'name', 'type', 'color', 'icon', 'sort_order', 'hidden', 'updated_at'],
   transactions: ['id', 'uid', 'date', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note', 'pending',
-    'recurring_id', 'occurrence_date', 'created_at', 'updated_at', 'deleted_at'],
+    'recurring_id', 'occurrence_date', 'import_key', 'created_at', 'updated_at', 'deleted_at'],
   recurring: ['id', 'uid', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note', 'freq', 'interval',
     'start_date', 'end_date', 'max_count', 'mode', 'active', 'last_generated', 'generated_count', 'updated_at'],
 };
@@ -205,9 +206,21 @@ function checkLinks(input, { findCategory, hasWallet, walletId }, value, fields)
   } else if (type && !empty(input.to_wallet_id)) fields.to_wallet_id = t('Chỉ chuyển khoản mới có ví đến.');
 }
 
+/** Khoá chống trùng đã cắt khoảng trắng, null nếu trống, undefined nếu không hợp lệ. */
+export function parseImportKey(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim();
+  return key.length > MAX_IMPORT_KEY ? undefined : key || null;
+}
+const importKeyError = () => t('Khoá chống trùng phải là chuỗi tối đa {n} ký tự.', { n: MAX_IMPORT_KEY });
+
+/** `refs.importKey`: khoá dùng khi không gửi import_key (giao dịch đang sửa). */
 export function checkTransaction(input, refs, types = ENTRY_TYPES) {
   const { value, fields } = checkBase(input, types);
   checkLinks(input, refs, value, fields);
+  value.import_key = input.import_key === undefined ? refs.importKey ?? null : parseImportKey(input.import_key);
+  if (value.import_key === undefined) fields.import_key = importKeyError();
   return { value, fields };
 }
 
@@ -278,6 +291,42 @@ export function checkBulk(body, { findCategory, hasWallet }) {
   if (action === 'set_wallet' && !(isId(wallet_id) && hasWallet(wallet_id))) fields.wallet_id = t('Chọn ví.');
   throwIfInvalid(fields);
   return { ids: [...new Set(ids)], action, category, wallet_id };
+}
+
+const MAX_IMPORT = 5000;
+const isBatch = (list) => Array.isArray(list) && list.length >= 1 && list.length <= MAX_IMPORT;
+
+export function checkImportKeys(body) {
+  const { keys } = requireObject(body);
+  if (!isBatch(keys) || !keys.every(parseImportKey)) {
+    throw invalid({ keys: t('Phải là danh sách từ 1 đến {max} khoá chống trùng.', { max: num(MAX_IMPORT) }) });
+  }
+  return keys;
+}
+
+/** Lô giao dịch đọc từ sao kê: một mục sai thì không nhập gì. */
+export function checkImportItems(body, refs) {
+  const { items } = requireObject(body);
+  const invalidInput = {};
+  const force = flag(body, 'force', false, invalidInput);
+  if (!isBatch(items)) invalidInput.items = t('Chọn từ 1 đến {max} giao dịch.', { max: num(MAX_IMPORT) });
+  throwIfInvalid(invalidInput);
+  const errors = [];
+  const values = items.map((item, i) => {
+    if (!isObject(item)) {
+      errors.push([`items[${i}]`, t('Giá trị chưa hợp lệ.')]);
+      return undefined;
+    }
+    const { value, fields } = checkTransaction(item, refs);
+    if (value.import_key === null) fields.import_key = t('Thiếu khoá chống trùng.');
+    for (const [name, message] of Object.entries(fields)) errors.push([`items[${i}].${name}`, message]);
+    return value;
+  });
+  if (errors.length) {
+    throw new ApiError(t('Có {n} lỗi; chưa nhập giao dịch nào.', { n: errors.length }),
+      { status: 400, code: 'VALIDATION', fields: Object.fromEntries(errors.slice(0, MAX_REPORTED)) });
+  }
+  return { values, force };
 }
 
 /** `ids` phải là đúng tập mã của `list`, mỗi mã một lần. */
@@ -595,6 +644,8 @@ const LISTS = {
   2: ['wallets', 'categories', 'transactions', 'budgets', 'recurring'],
 };
 const V1_WALLET_ID = 1;
+// Trường thêm sau khi bản 2 đã phát hành: file cũ thiếu thì coi là null.
+const OPTIONAL = ['import_key'];
 const isStamp = (v) =>
   typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/.test(v) && !Number.isNaN(Date.parse(v));
 const isUid = (v) =>
@@ -615,6 +666,7 @@ export function checkBackup(data) {
   const isV1 = version === 1;
   const missing = {};
   for (const key of LISTS[version]) if (!Array.isArray(data[key])) missing[key] = t('File sao lưu thiếu một phần dữ liệu.');
+  if (!isV1 && data.import_keys !== undefined && !Array.isArray(data.import_keys)) missing.import_keys = t('Giá trị chưa hợp lệ.');
   throwIfInvalid(missing);
 
   const now = new Date().toISOString();
@@ -645,7 +697,7 @@ export function checkBackup(data) {
         uids.add(item.uid);
         if (!isStamp(item.updated_at)) errors.updated_at = t('Thời điểm sửa không hợp lệ.');
         // Đoán giá trị cho trường bị thiếu có thể làm sai số dư hay làm sống lại mục đã xoá, nên báo lỗi.
-        for (const name of COLUMNS[table]) if (item[name] === undefined) errors[name] ??= t('Thiếu trường này.');
+        for (const name of COLUMNS[table]) if (item[name] === undefined && !OPTIONAL.includes(name)) errors[name] ??= t('Thiếu trường này.');
         value.uid = item.uid;
         value.updated_at = item.updated_at;
       }
@@ -702,7 +754,7 @@ export function checkBackup(data) {
 
   const transactions = collectRecords('transactions', (item) => {
     const result = isV1
-      ? checkTransaction({ ...item, wallet_id: undefined, to_wallet_id: undefined }, refs, TYPES)
+      ? checkTransaction({ ...item, wallet_id: undefined, to_wallet_id: undefined, import_key: undefined }, refs, TYPES)
       : checkTransaction(item, refs);
     const { value, fields: errors } = result;
     if (!isStamp(item.created_at)) errors.created_at = t('Thời điểm tạo không hợp lệ.');
@@ -739,12 +791,29 @@ export function checkBackup(data) {
   const totalError = budget_total === null ? null : amountError(budget_total);
   if (totalError) report('budget_total', totalError);
 
+  const seenKeys = new Set();
+  const import_keys = isV1 || !data.import_keys ? [] : collect('import_keys', (item) => {
+    const errors = {};
+    const key = parseImportKey(item.key);
+    if (!key) errors.key = importKeyError();
+    else if (seenKeys.has(key)) errors.key = t('Mã bị trùng.');
+    seenKeys.add(key);
+    if (!isStamp(item.created_at)) errors.created_at = t('Thời điểm tạo không hợp lệ.');
+    return { value: { key, created_at: item.created_at }, fields: errors };
+  });
+
   if (count) {
     throw new ApiError(t('Bản sao lưu có {n} lỗi; dữ liệu hiện tại được giữ nguyên.', { n: count }), { status: 400, code: 'VALIDATION', fields });
   }
+  // Khoá của giao dịch luôn phải được ghi nhớ, dù file cũ không có danh sách này hay danh sách bị thiếu.
+  for (const x of transactions.list) {
+    if (x.import_key === null || seenKeys.has(x.import_key)) continue;
+    seenKeys.add(x.import_key);
+    import_keys.push({ key: x.import_key, created_at: x.created_at });
+  }
   return {
     wallets: wallets.list, categories: categories.list, recurring: recurring.list, transactions: transactions.list,
-    budgets, budget_total,
+    budgets, budget_total, import_keys,
   };
 }
 

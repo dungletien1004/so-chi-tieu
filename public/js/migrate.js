@@ -1,13 +1,38 @@
-// Nâng sổ trong trình duyệt từ bản 1 lên bản 2. Chạy trên `db` (các thao tác của idb.js) bên trong transaction
-// versionchange: ném lỗi ở đây là toàn bộ nâng cấp bị huỷ và dữ liệu bản 1 còn nguyên.
+// Đọc toàn bộ sổ thành file sao lưu, và nâng sổ trong trình duyệt lên bản mới. Mọi hàm chạy trên `db` (các thao tác của idb.js).
+// Hàm upgrade* chạy bên trong transaction versionchange: ném lỗi là toàn bộ nâng cấp bị huỷ và dữ liệu cũ còn nguyên.
 import { defaultWallet, makeRecord } from './core.js';
 
-export async function upgradeToV2(db, now = new Date().toISOString()) {
-  const before = {
-    categories: await db.all('categories'), transactions: await db.all('transactions'), budgets: await db.all('budgets'),
+/** SQLite sắp chữ theo điểm mã, IndexedDB theo đơn vị UTF-16; hai cách chỉ khác nhau ở ký tự ngoài mặt phẳng cơ bản như emoji. */
+function byCodePoint({ key: a }, { key: b }) {
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (i && /[\udc00-\udfff]/.test((a[i] ?? '') + (b[i] ?? '')) && /[\ud800-\udbff]/.test(a[i - 1])) i--; // lùi về đầu cặp
+  return (a.codePointAt(i) ?? -1) - (b.codePointAt(i) ?? -1);
+}
+
+/** Nội dung file sao lưu. `schema`: phiên bản kho đang đọc, thấp hơn hiện tại khi cứu dữ liệu từ sổ chưa nâng cấp được. */
+export async function readBackup(db, { schema = 3, now = new Date().toISOString() } = {}) {
+  if (schema === 1) {
+    return {
+      version: 1, exported_at: now,
+      categories: await db.all('categories'), transactions: await db.all('transactions'), budgets: await db.all('budgets'),
+    };
+  }
+  const records = async (table) => (await db.all(table)).map((x) => makeRecord(table, x));
+  return {
+    version: 2, exported_at: now,
+    wallets: await records('wallets'), categories: await records('categories'), transactions: await records('transactions'),
+    budgets: await db.all('budgets'), budget_total: (await db.get('meta', 'budget_total'))?.monthly_limit ?? null,
+    recurring: await records('recurring'),
+    import_keys: schema < 3 ? [] : (await db.all('import_keys')).sort(byCodePoint),
   };
+}
+
+/** Từ bản 1 đi thẳng tới dạng bản ghi hiện tại (makeRecord điền import_key null), nên không cần chạy tiếp upgradeToV3. */
+export async function upgradeFromV1(db, now = new Date().toISOString()) {
+  const before = await readBackup(db, { schema: 1, now });
   // Giữ nguyên bản cũ ở dạng file sao lưu bản 1: người dùng không có bản nào khác.
-  if (before.transactions.length) await db.put('old', { version: 1, exported_at: now, ...before });
+  if (before.transactions.length) await db.put('old', before);
 
   const wallet_id = await db.add('wallets', makeRecord('wallets', { ...defaultWallet(), updated_at: now }));
   // sort_order bằng nhau thì sắp theo tên, tức là giữ đúng thứ tự người dùng đang thấy.
@@ -17,6 +42,13 @@ export async function upgradeToV2(db, now = new Date().toISOString()) {
     db.put('transactions', makeRecord('transactions', { ...x, wallet_id, pending: false, updated_at: x.created_at ?? now }))));
 
   for (const name of ['categories', 'transactions', 'budgets']) assertUnchanged(name, before[name], await db.all(name));
+}
+
+/** Khoá chống trùng của giao dịch nhập từ sao kê: mọi giao dịch có thêm import_key null. */
+export async function upgradeToV3(db) {
+  const before = await db.all('transactions');
+  await Promise.all(before.map((x) => db.put('transactions', makeRecord('transactions', x))));
+  assertUnchanged('transactions', before, await db.all('transactions'));
 }
 
 function assertUnchanged(name, before, after) {

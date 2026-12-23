@@ -4,13 +4,14 @@ import * as core from './core.js';
 import { ApiError } from './errors.js';
 import { addMonths, monthRange, today } from './format.js';
 import { t } from './i18n.js';
+import { readBackup } from './migrate.js';
 import { nextDate, skipBefore, ungeneratedDates } from './schedule.js';
 import { settings } from './settings.js';
 
 const TRASH_DAYS = 30;
 const MAX_PER_RUN = 1000;
 const MAX_UPCOMING = 500;
-const DATA = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'meta'];
+const DATA = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'import_keys', 'meta'];
 
 const mapById = (list) => new Map(list.map((x) => [x.id, x]));
 const nowIso = () => new Date().toISOString();
@@ -88,8 +89,18 @@ export function createLocalApi(store) {
     const cutoff = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString();
     for (const x of await db.by('transactions', 'deleted_at')) if (x.deleted_at < cutoff) await db.del('transactions', x.id);
   }
-  /** Theo mã tăng dần, các trường đúng thứ tự của bản sao lưu. */
-  const records = async (db, table) => (await db.all(table)).map((x) => core.makeRecord(table, x));
+  /**
+   * Ghi nhớ khoá sao kê; trả true nếu khoá chưa từng có. Tách khỏi giao dịch để khoản bị xoá hẳn rồi thì
+   * kỳ sao kê sau vẫn không nhập lại nó.
+   */
+  async function rememberKey(db, key, created_at) {
+    if (await db.get('import_keys', key)) return false;
+    await db.add('import_keys', { key, created_at });
+    return true;
+  }
+  /** Khoá đang gắn với giao dịch chưa bị xoá, kể cả đang chờ xác nhận. */
+  const liveKeys = async (db) =>
+    new Set((await db.by('transactions', 'import_key')).filter((x) => x.deleted_at === null).map((x) => x.import_key));
   const countPending = async (db) => (await db.all('transactions')).filter((x) => x.deleted_at === null && x.pending).length;
 
   async function seed(db) {
@@ -217,13 +228,15 @@ export function createLocalApi(store) {
       const { value, fields } = core.checkTransaction(core.requireObject(wire(body)), await linkRefs(db));
       core.throwIfInvalid(fields);
       const now = nowIso();
+      if (value.import_key !== null) await rememberKey(db, value.import_key, now);
       return core.withoutDeleted(await insert(db, 'transactions', { ...value, pending: false, created_at: now, updated_at: now }));
     }),
     updateTransaction: (id, body) => write(async (db) => {
       const old = await mustGetActive(db, id);
       // Không gửi wallet_id thì giữ ví cũ: chuyển sang ví mặc định sẽ âm thầm làm sai số dư hai ví.
-      const { value, fields } = core.checkTransaction(core.requireObject(wire(body)), await linkRefs(db, old.wallet_id));
+      const { value, fields } = core.checkTransaction(core.requireObject(wire(body)), { ...await linkRefs(db, old.wallet_id), importKey: old.import_key });
       core.throwIfInvalid(fields);
+      if (value.import_key !== null) await rememberKey(db, value.import_key, nowIso());
       await keepFromSample(db, 'transactions', [old.id]);
       return core.withoutDeleted(await save(db, 'transactions', old, value));
     }),
@@ -256,6 +269,30 @@ export function createLocalApi(store) {
       return core.withoutDeleted(await save(db, 'transactions', x, { ...core.checkConfirm(wire(body) ?? {}, x), pending: false }));
     }),
 
+    /* ---------- Nhập từ sao kê ---------- */
+    checkImport: (keys) => read(async (db) => {
+      const input = core.checkImportKeys(wire({ keys }));
+      const known = new Set((await db.all('import_keys')).map((x) => x.key));
+      const live = await liveKeys(db);
+      const existing = input.filter((key) => known.has(core.parseImportKey(key)));
+      return { existing, deleted: existing.filter((key) => !live.has(core.parseImportKey(key))) };
+    }),
+    /** Khoá đã từng nhập thì bỏ qua, kể cả khi giao dịch đã bị xoá; `force` chỉ bỏ qua khoá đang có giao dịch mang nó. */
+    importTransactions: (items, { force } = {}) => write(async (db) => {
+      const { values, force: again } = core.checkImportItems(wire({ items, force }), await linkRefs(db));
+      const now = nowIso();
+      const taken = again ? await liveKeys(db) : new Set();
+      let imported = 0;
+      for (const value of values) {
+        const isNew = await rememberKey(db, value.import_key, now);
+        if (again ? taken.has(value.import_key) : !isNew) continue;
+        taken.add(value.import_key);
+        await db.add('transactions', core.makeRecord('transactions', { ...value, pending: false, created_at: now, updated_at: now }));
+        imported++;
+      }
+      return { imported, skipped: values.length - imported };
+    }),
+
     /* ---------- Thùng rác ---------- */
     trash: () => write(async (db) => {
       await purgeTrash(db);
@@ -263,8 +300,14 @@ export function createLocalApi(store) {
         .sort((a, b) => (a.deleted_at < b.deleted_at ? 1 : a.deleted_at > b.deleted_at ? -1 : b.id - a.id));
       return { items, total: items.length };
     }),
-    restoreTransaction: (id) => write(async (db) =>
-      core.withoutDeleted(await save(db, 'transactions', await mustGetTrashed(db, id), { deleted_at: null }))),
+    restoreTransaction: (id) => write(async (db) => {
+      const x = await mustGetTrashed(db, id);
+      // Đã nhập lại khoản này bằng `force` rồi thì khôi phục bản cũ sẽ tính cùng một khoản hai lần.
+      if (x.import_key !== null && (await db.by('transactions', 'import_key', x.import_key)).some((y) => y.deleted_at === null)) {
+        throw core.conflict(t('Không khôi phục được vì sổ đang có một giao dịch khác từ cùng dòng sao kê. Xoá giao dịch đó trước nếu muốn dùng bản này.'));
+      }
+      return core.withoutDeleted(await save(db, 'transactions', x, { deleted_at: null }));
+    }),
     purgeTransaction: (id) => write(async (db) => {
       await db.del('transactions', (await mustGetTrashed(db, id)).id);
       return null;
@@ -412,16 +455,11 @@ export function createLocalApi(store) {
       }
       return { imported: valid.length, skipped: errors.length, errors };
     }),
-    backup: () => read(async (db) => jsonBlob({
-      version: 2, exported_at: nowIso(),
-      wallets: await records(db, 'wallets'), categories: await records(db, 'categories'), transactions: await records(db, 'transactions'),
-      budgets: await db.all('budgets'), budget_total: (await db.get('meta', 'budget_total'))?.monthly_limit ?? null,
-      recurring: await records(db, 'recurring'),
-    })),
+    backup: () => read(async (db) => jsonBlob(await readBackup(db))),
     restore: async (jsonText) => {
       let data;
       try { data = JSON.parse(jsonText); } catch { throw new ApiError(t('Đây không phải file sao lưu của Sổ Chi Tiêu.'), { status: 400, code: 'VALIDATION', fields: {} }); }
-      const { budgets, budget_total, ...tables } = core.checkBackup(data);
+      const { budgets, budget_total, import_keys, ...tables } = core.checkBackup(data);
       return write(async (db) => {
         for (const n of DATA) await db.clear(n);
         const counts = { budgets: budgets.length };
@@ -430,6 +468,7 @@ export function createLocalApi(store) {
           counts[n] = list.length;
         }
         await Promise.all(budgets.map((b) => db.put('budgets', b)));
+        await Promise.all(import_keys.map((k) => db.put('import_keys', k)));
         if (budget_total !== null) await db.put('meta', { key: 'budget_total', monthly_limit: budget_total });
         await db.put('meta', { key: 'seeded' });
         return counts;

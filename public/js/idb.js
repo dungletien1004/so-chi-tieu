@@ -1,10 +1,10 @@
 // Bọc IndexedDB thành vài thao tác nhỏ. Mỗi tx là một transaction nguyên tử.
 import { ApiError } from './errors.js';
 import { t } from './i18n.js';
-import { upgradeToV2 } from './migrate.js';
+import { readBackup, upgradeFromV1, upgradeToV3 } from './migrate.js';
 
-const VERSION = 2;
-const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'meta', 'old'];
+const VERSION = 3;
+const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'import_keys', 'meta', 'old'];
 const BLOCKED_MS = 4000;
 const wrap = (req) => new Promise((ok, bad) => { req.onsuccess = () => ok(req.result); req.onerror = () => bad(req.error); });
 const failure = (message) => new ApiError(message, { status: 500, code: 'INTERNAL' });
@@ -45,6 +45,10 @@ function createStores(db, tr, from) {
     // null không được đánh chỉ mục, nên chỉ mục deleted_at chỉ chứa thùng rác.
     for (const name of ['wallet_id', 'to_wallet_id', 'recurring_id', 'deleted_at']) tr.objectStore('transactions').createIndex(name, name);
   }
+  if (from < 3) {
+    db.createObjectStore('import_keys', { keyPath: 'key' });
+    tr.objectStore('transactions').createIndex('import_key', 'import_key');
+  }
 }
 
 function open(name) {
@@ -58,9 +62,9 @@ function open(name) {
       const tr = req.transaction;
       upgrading = e.oldVersion > 0;
       createStores(req.result, tr, e.oldVersion);
-      if (e.oldVersion !== 1) return;
-      // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản 1.
-      upgradeToV2(operations(tr)).catch((err) => {
+      if (!upgrading) return;
+      // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản cũ.
+      (e.oldVersion === 1 ? upgradeFromV1 : upgradeToV3)(operations(tr)).catch((err) => {
         cause = err;
         try { tr.abort(); } catch { /* đã tự huỷ */ }
       });
@@ -90,9 +94,8 @@ function upgradeFailure(name, cause) {
   err.rescue = async () => {
     const db = await wrap(indexedDB.open(name)); // không nêu phiên bản: mở đúng bản đang có
     try {
-      const ops = operations(db.transaction(['categories', 'transactions', 'budgets']));
-      const [categories, transactions, budgets] = await Promise.all(['categories', 'transactions', 'budgets'].map(ops.all));
-      return new Blob([JSON.stringify({ version: 1, exported_at: new Date().toISOString(), categories, transactions, budgets }, null, 1)], { type: 'application/json' });
+      const data = await readBackup(operations(db.transaction([...db.objectStoreNames])), { schema: db.version });
+      return new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
     } finally { db.close(); }
   };
   return err;

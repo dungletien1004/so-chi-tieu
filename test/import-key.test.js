@@ -67,6 +67,31 @@ it('force: nhập lại khoản đã xoá, vẫn bỏ qua khoản đang có và 
   assert.deepEqual(await existing('x'), []);
 });
 
+it('khôi phục từ thùng rác: chặn khi khoá đang gắn với giao dịch chưa xoá', async () => {
+  const force = (key) => ok('POST', '/api/transactions/import', { items: [item(key)], force: true });
+  await send(item('a'), item('b'));
+  const [b, a] = (await ok('GET', '/api/transactions')).items.map((t) => t.id);
+  for (const id of [a, b]) await ok('DELETE', `/api/transactions/${id}`, undefined, 204);
+  await force('a');
+  const before = await snapshot();
+  await expectError(api.call('POST', `/api/trash/${a}/restore`), 409, 'CONFLICT');
+  assert.deepEqual(await snapshot(), before);
+  assert.equal((await ok('POST', `/api/trash/${b}/restore`)).import_key, 'b'); // khoá chỉ còn được ghi nhớ thì không chặn
+
+  // Xoá bản mới rồi thì bản cũ khôi phục được, và đến lượt bản mới bị chặn.
+  const [again] = (await ok('GET', '/api/transactions')).items.filter((t) => t.import_key === 'a');
+  await ok('DELETE', `/api/transactions/${again.id}`, undefined, 204);
+  await ok('POST', `/api/trash/${a}/restore`);
+  await expectError(api.call('POST', `/api/trash/${again.id}/restore`), 409, 'CONFLICT');
+
+  // Giao dịch không có khoá không bao giờ chặn nhau.
+  const plain = { date: '2024-05-01', type: 'expense', amount: 1, category_id: FOOD };
+  const { id } = await ok('POST', '/api/transactions', plain, 201);
+  await ok('POST', '/api/transactions', plain, 201);
+  await ok('DELETE', `/api/transactions/${id}`, undefined, 204);
+  await ok('POST', `/api/trash/${id}/restore`);
+});
+
 it('force: khoản đang chờ xác nhận vẫn tính là đang có', async () => {
   await ok('POST', '/api/recurring', { type: 'expense', amount: 1, category_id: FOOD, freq: 'daily', interval: 1, start_date: '2024-01-01', mode: 'confirm' }, 201);
   await ok('POST', '/api/recurring/run', { today: '2024-01-01' });

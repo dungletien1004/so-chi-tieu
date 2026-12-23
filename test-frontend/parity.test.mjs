@@ -15,6 +15,7 @@ const wallet = (x) => ({ name: 'Ngân hàng', type: 'bank', icon: '🏦', color:
 const rule = (x) => ({
   type: 'expense', amount: 500, category_id: FOOD, note: 'thuê nhà', freq: 'monthly', interval: 1, start_date: '2024-01-31', mode: 'auto', ...x,
 });
+const item = (import_key, x) => tx({ import_key, ...x });
 const omit = ({ ...x }, ...keys) => { for (const k of keys) delete x[k]; return x; };
 
 test('health nhận ra server', async (t) => {
@@ -506,6 +507,9 @@ async function fill({ ok }) {
   await ok('quy tắc tạm dừng', (a) => a.createRecurring(rule({ type: 'transfer', category_id: null, to_wallet_id: 2, active: false })));
   await ok('bỏ qua kỳ cũ', (a) => a.updateRecurring(2, rule({ type: 'transfer', category_id: null, to_wallet_id: 2, active: true, resume_from: '2024-06-01' })));
   await ok('chạy', (a) => a.runRecurring('2024-02-29'));
+  await ok('nhập sao kê', (a) => a.importTransactions([item('sk-1'), item('sk-2'), item('🍜'), item('\uffee')]));
+  await ok('xoá khoản sao kê', (a) => a.bulkTransactions({ ids: [7, 8], action: 'delete' }));
+  await ok('xoá hẳn, khoá vẫn nhớ', (a) => a.purgeTransaction(8));
   await ok('ẩn danh mục', (a) => a.updateCategory(9, { name: 'Khác', color: '#112233', icon: '🎁', hidden: true }));
   await ok('hạn mức', (a) => a.setBudget(FOOD, { monthly_limit: 5 }));
   await ok('hạn mức tổng', (a) => a.setBudgetTotal({ monthly_limit: 77 }));
@@ -515,17 +519,18 @@ test('sao lưu bản 2: khôi phục chéo giữa hai chế độ theo cả hai 
   const pair = await startPair(t);
   await fill(pair);
   const [fromLocal, fromServer] = await pair.states();
-  assert.deepEqual(Object.keys(fromLocal), ['version', 'exported_at', 'wallets', 'categories', 'transactions', 'budgets', 'budget_total', 'recurring']);
+  assert.deepEqual(Object.keys(fromLocal), ['version', 'exported_at', 'wallets', 'categories', 'transactions', 'budgets', 'budget_total', 'recurring', 'import_keys']);
   for (const key of ['wallets', 'categories', 'transactions', 'recurring']) assert.deepEqual(Object.keys(fromLocal[key][0]), Object.keys(fromServer[key][0]), key);
   const balances = await pair.ok('số dư', (a) => a.wallets());
   for (const file of [fromLocal, fromServer]) {
     assert.deepEqual(await pair.restore('xoá sạch bằng bản 1 rỗng', { version: 1, categories: [], transactions: [], budgets: [] }),
       { wallets: 1, categories: 0, transactions: 0, budgets: 0, recurring: 0 });
-    assert.deepEqual(await pair.restore('khôi phục', file), { wallets: 2, categories: 13, transactions: 6, budgets: 1, recurring: 2 });
+    assert.deepEqual(await pair.restore('khôi phục', file), { wallets: 2, categories: 13, transactions: 9, budgets: 1, recurring: 2 });
     for (const state of await pair.states()) assert.deepEqual({ ...state, exported_at: '' }, { ...file, exported_at: '' }); // gồm cả uid
     assert.deepEqual(await pair.ok('số dư', (a) => a.wallets()), balances);
   }
   assert.deepEqual(await pair.ok('không sinh lại', (a) => a.runRecurring('2024-02-29')), { created: 0, pending: 2 });
+  assert.deepEqual(await pair.ok('khoá đi theo file', (a) => a.checkImport(['sk-1', 'sk-2', '🍜', 'lạ'])), { existing: ['sk-1', 'sk-2', '🍜'], deleted: ['sk-1', 'sk-2'] });
   await pair.ok('mã mới tiếp nối', (a) => a.createTransaction(tx()));
 });
 
@@ -542,6 +547,8 @@ test('sao lưu bản 2 hỏng: cùng khoá lỗi, dữ liệu giữ nguyên', as
   for (const text of ['{', '[]', 'null', '5', '']) await pair.bad(`file ${text}`, [], (a) => a.restore(text));
   for (const v of [undefined, 0, 3, '2']) await broken(`version ${v}`, (b) => { b.version = v; }, 'version');
   await broken('thiếu danh sách', (b) => { delete b.wallets; b.recurring = {}; b.budgets = null; }, 'wallets', 'recurring', 'budgets');
+  for (const v of [null, {}, 'x']) await broken('import_keys không phải danh sách', (b) => { b.import_keys = v; delete b.wallets; }, 'import_keys', 'wallets');
+  await broken('import_keys có phần tử lạ', (b) => { b.import_keys = [null, b.import_keys[0], b.import_keys[0]]; }, 'import_keys[0]', 'import_keys[2].key');
   await broken('thiếu hạn mức tổng', (b) => { delete b.budget_total; }, 'budget_total');
   await broken('hạn mức tổng 0', (b) => { b.budget_total = 0; }, 'budget_total');
   await broken('không còn ví hoạt động', (b) => { for (const w of b.wallets) w.archived = true; }, 'wallets');
@@ -551,14 +558,16 @@ test('sao lưu bản 2 hỏng: cùng khoá lỗi, dữ liệu giữ nguyên', as
       type: ['x'], icon: ['ab'], color: ['x'], archived: ['x'], include_in_total: [null], updated_at: ['x', '2024-01-01', '2024-13-01T00:00:00Z'] },
     categories: { id: [2], name: ['Đi lại'], type: ['x'], sort_order: [-1], uid: ['x'], updated_at: [null], hidden: ['x', null], icon: [5], color: ['#12'] },
     transactions: { id: [2], uid: [good.transactions[1].uid], date: ['x'], type: ['x', 'income', 'transfer'], amount: [-1, 'x'], category_id: [null, 99], wallet_id: [null, 99], to_wallet_id: [2, 1], note: [5],
-      pending: ['x'], recurring_id: [99], occurrence_date: ['2024-02-31'], created_at: ['hôm qua'], updated_at: [5], deleted_at: ['x'] },
+      pending: ['x'], recurring_id: [99], occurrence_date: ['2024-02-31'], created_at: ['hôm qua'], updated_at: [5], deleted_at: ['x'], import_key: [5, 'x'.repeat(301)] },
     recurring: { id: [2], uid: ['x'], type: ['adjustment'], amount: [0], category_id: [null], wallet_id: [9], to_wallet_id: [2], note: [{}], freq: ['x'], interval: [0], start_date: ['x'], end_date: ['2020-01-01'],
       max_count: [0], mode: ['x'], active: [null], last_generated: ['x', null], generated_count: [-1, 'x'], updated_at: ['x'] },
+    import_keys: { key: ['', ' ', 5, 'x'.repeat(301), good.import_keys[1].key], created_at: ['x', null] },
     budgets: { category_id: [99, SALARY, 'x'], monthly_limit: [0, null] },
   };
   for (const [table, fields] of Object.entries(edits)) {
     for (const [field, values] of Object.entries(fields)) {
-      for (const value of [undefined, ...values]) {
+      // Riêng import_key được phép thiếu: file bản 2 cũ chưa có.
+      for (const value of field === 'import_key' ? values : [undefined, ...values]) {
         const copy = structuredClone(good);
         copy[table][0][field] = value;
         const got = await pair.same(`${table}.${field} = ${value}`, (a) => a.restore(JSON.stringify(copy)));
@@ -571,6 +580,91 @@ test('sao lưu bản 2 hỏng: cùng khoá lỗi, dữ liệu giữ nguyên', as
   const wreck = structuredClone(good);
   for (const key of ['wallets', 'categories', 'recurring', 'transactions']) wreck[key] = wreck[key].map((x, i) => (i % 2 ? {} : { ...x, uid: 'x', name: '' }));
   assert.equal((await pair.same('nhiều lỗi', (a) => a.restore(JSON.stringify(wreck)))).fields.length, 20);
+});
+
+test('file bản 2 cũ hoặc bị sửa tay: khoá được suy ra từ giao dịch', async (t) => {
+  const pair = await startPair(t);
+  await fill(pair);
+  const [good] = await pair.states();
+  const { import_keys, ...older } = good;
+  for (const file of [older, { ...older, import_keys: [] }, { ...older, import_keys: [{ key: ' sk-1 ', created_at: '2020-01-01T00:00:00Z' }] }]) {
+    await pair.restore('khôi phục', file);
+    assert.deepEqual((await pair.states())[0].import_keys.map((k) => k.key), ['sk-1', '\uffee', '🍜']); // sk-2 đã bị xoá hẳn trước khi sao lưu
+  }
+  await pair.restore('chưa có import_key', { ...older, transactions: older.transactions.map((x) => omit(x, 'import_key')) });
+  assert.deepEqual((await pair.states())[0].import_keys, []);
+  await pair.restore('trở lại', good);
+  await pair.restore('bản 1 xoá sạch khoá', { version: 1, categories: [], transactions: [], budgets: [] });
+  assert.deepEqual((await pair.states())[0].import_keys, []);
+});
+
+test('nhập từ sao kê: bỏ khoản trùng, khoá sống lâu hơn giao dịch, force', async (t) => {
+  const { same, ok, bad, missing, clash } = await startPair(t);
+  const send = (items, options) => (a) => a.importTransactions(items, options);
+  const check = (...keys) => (a) => a.checkImport(keys);
+  await ok('ví 2', (a) => a.createWallet(wallet()));
+  assert.deepEqual(await ok('kỳ đầu', send([item('a'), item('b'), item(' a ', { amount: 9 }), item('A'), item('a#2', { wallet_id: 2, pending: true, recurring_id: 5, id: 99 })])), { imported: 4, skipped: 1 });
+  assert.deepEqual(await ok('kỳ chồng', send([item('b'), item('c', { note: ' mới ' }), transfer(1, 2, { import_key: 'd' }), adjust(-5, { import_key: 'e' })])), { imported: 3, skipped: 1 });
+  assert.deepEqual(await ok('tra khoá', check('z', 'c', ' a ', 'y', 'c')), { existing: ['c', ' a ', 'c'], deleted: [] });
+  await ok('danh sách', (a) => a.transactions());
+
+  await ok('xoá mềm a, b', (a) => a.bulkTransactions({ ids: [1, 2], action: 'delete' }));
+  await ok('xoá hẳn b', (a) => a.purgeTransaction(2));
+  await ok('xoá khoản của ví 2', (a) => a.bulkTransactions({ ids: [4, 6], action: 'delete' }));
+  await ok('xoá ví 2', (a) => a.deleteWallet(2));
+  assert.deepEqual(await ok('tra khoá đã xoá', check('a', 'b', 'c', 'a#2', 'd')), { existing: ['a', 'b', 'c', 'a#2', 'd'], deleted: ['a', 'b', 'a#2', 'd'] });
+  assert.deepEqual(await ok('không sống dậy', send([item('a'), item('b'), item('a#2')])), { imported: 0, skipped: 3 });
+  assert.deepEqual(await ok('force false', send([item('a')], { force: 0 })), { imported: 0, skipped: 1 });
+  assert.deepEqual(await ok('force', send([item('a'), item('b'), item('b'), item('c'), item('moi')], { force: true })), { imported: 3, skipped: 2 });
+  assert.deepEqual(await ok('force lần nữa', send([item('a'), item('b'), item('moi')], { force: 1 })), { imported: 0, skipped: 3 });
+
+  await clash('khôi phục bản cũ khi bản nhập lại còn sống', (a) => a.restoreTransaction(1));
+  await missing('404 xét trước 409', (a) => a.restoreTransaction(5));
+  const again = (await ok('tìm bản mới', (a) => a.transactions({ limit: 500 }))).items.find((x) => x.import_key === 'a').id;
+  await ok('xoá bản mới', (a) => a.deleteTransaction(again));
+  assert.equal((await ok('khôi phục bản cũ', (a) => a.restoreTransaction(1))).import_key, 'a');
+  await clash('đến lượt bản mới bị chặn', (a) => a.restoreTransaction(again));
+  await ok('dọn thùng rác', (a) => a.emptyTrash());
+  await ok('khoá vẫn nhớ', check('a', 'b', 'd'));
+
+  await ok('quy tắc chờ', (a) => a.createRecurring(rule({ mode: 'confirm', end_date: '2024-01-31' })));
+  await ok('chạy', (a) => a.runRecurring('2024-01-31'));
+  const [{ id }] = await ok('khoản chờ', (a) => a.pendingTransactions());
+  await ok('gắn khoá cho khoản chờ', (a) => a.updateTransaction(id, item('cho')));
+  assert.deepEqual(await ok('khoản chờ tính là đang có', check('cho')), { existing: ['cho'], deleted: [] });
+  assert.deepEqual(await ok('force không nhập trùng khoản chờ', send([item('cho')], { force: true })), { imported: 0, skipped: 1 });
+  await ok('tạo khoản cùng khoá rồi xoá', (a) => a.createTransaction(item('cho')));
+  const twin = (await ok('tìm', (a) => a.transactions({ limit: 1, from: '2026-03-05' }))).items[0].id;
+  await ok('xoá', (a) => a.deleteTransaction(twin));
+  await clash('khoản chờ cũng chặn khôi phục', (a) => a.restoreTransaction(twin));
+
+  for (const [keys, label] of [[undefined], [[]], ['a'], [['']], [[' ']], [[5]], [[null]], [['x'.repeat(301)]], [Array(5001).fill('a'), '5001']]) await bad(`keys ${label ?? JSON.stringify(keys)}`, ['keys'], (a) => a.checkImport(keys));
+  for (const items of [undefined, null, [], 'x', Array(5001).fill(item('a'))]) await bad('items', ['items'], send(items));
+  for (const force of ['true', null, 2]) await bad('force', ['force'], send([item('x')], { force }));
+  await bad('gom force và items', ['force', 'items'], send(undefined, { force: 'x' }));
+  await bad('từng item', ['items[1].amount', 'items[1].date', 'items[2].import_key', 'items[3].import_key', 'items[4]', 'items[5].import_key', 'items[6].import_key', 'items[7].category_id', 'items[7].to_wallet_id'],
+    send([item('m'), item('n', { amount: -1, date: 'x' }), item(''), item(undefined), null, item(5), item('x'.repeat(301)), item('o', { type: 'transfer' })]));
+  await bad('item trùng khoá vẫn phải hợp lệ', ['items[1].category_id'], send([item('p'), item('p', { category_id: NONE })]));
+  assert.equal((await same('chỉ báo 20 lỗi đầu', send(Array(30).fill({})))).fields.length, 20);
+  await ok('lô hỏng không ghi khoá', check('m', 'p'));
+});
+
+test('import_key khi tạo và sửa từng giao dịch', async (t) => {
+  const { ok, bad } = await startPair(t);
+  const long = 'x'.repeat(300);
+  await ok('trống', (a) => a.createTransaction(item('  ')));
+  assert.equal((await ok('dài đúng 300', (a) => a.createTransaction(item(` ${long} `)))).import_key, long);
+  await ok('trùng khoá vẫn ghi được', (a) => a.createTransaction(item(long)));
+  assert.equal((await ok('không gửi thì giữ', (a) => a.updateTransaction(2, tx()))).import_key, long);
+  assert.equal((await ok('đổi khoá', (a) => a.updateTransaction(2, item('moi')))).import_key, 'moi');
+  assert.equal((await ok('bỏ khoá', (a) => a.updateTransaction(2, item(null)))).import_key, null);
+  await ok('khoá cũ vẫn nhớ', (a) => a.checkImport([long, 'moi']));
+  for (const v of [5, 'x'.repeat(301), {}]) {
+    await bad('tạo', ['import_key'], (a) => a.createTransaction(item(v)));
+    await bad('sửa', ['import_key'], (a) => a.updateTransaction(2, item(v)));
+  }
+  await ok('hai khoản không khoá không chặn nhau', (a) => a.deleteTransaction(1));
+  await ok('khôi phục', (a) => a.restoreTransaction(1));
 });
 
 test('sao lưu bản 1: vào ví mặc định, sinh uid, xoá sạch phần chỉ có ở bản 2', async (t) => {
@@ -644,6 +738,8 @@ for (let s = 1; s <= SEEDS; s++) {
       () => { const i = id(); return (a) => a.deleteTransaction(i); }, () => { const i = id(); return (a) => a.restoreTransaction(i); }, () => { const i = id(); return (a) => a.purgeTransaction(i); },
       () => { const b = { ids: [id(), id()], action: pick(['delete', 'set_category', 'set_wallet']), category_id: pick([1, 2, 10]), wallet_id: pick([1, 2, 3]) }; return (a) => a.bulkTransactions(b); },
       () => { const [i, b] = [id(), { ...maybe('amount', [5, -5]), ...maybe('date', [date()]) }]; return (a) => a.confirmTransaction(i, b); },
+      () => { const [b, force] = [[1, 2, 3].map(() => ({ ...entry(), import_key: pick(['k1', 'k2', 'k3', 'k4', '🍜']) })), pick([undefined, true, true])]; return (a) => a.importTransactions(b, { force }); },
+      () => { const b = { ...entry(), import_key: pick(['k1', 'k2', null]) }; return (a) => a.createTransaction(b); },
       () => { const b = purse(); return (a) => a.createWallet(b); }, () => { const [i, b] = [1 + random(4), purse()]; return (a) => a.updateWallet(i, b); }, () => { const i = 1 + random(4); return (a) => a.deleteWallet(i); },
       () => { const b = { ...label(), type: pick(['income', 'expense']) }; return (a) => a.createCategory(b); }, () => { const [i, b] = [id(), { ...label(), ...maybe('hidden', [true, false]) }]; return (a) => a.updateCategory(i, b); },
       () => { const i = 1 + random(16); return (a) => a.deleteCategory(i); }, () => { const [i, j] = [id(), id()]; return (a) => a.mergeCategory(i, j); },
@@ -651,7 +747,7 @@ for (let s = 1; s <= SEEDS; s++) {
       () => { const d = date(); return (a) => a.runRecurring(d); }, () => { const [i, v] = [id(), pick([5, 100, 0])]; return (a) => a.setBudget(i, { monthly_limit: v }); }, () => { const v = pick([5, 100, 0]); return (a) => a.setBudgetTotal({ monthly_limit: v }); },
     ];
     const reads = [(a) => a.wallets(), (a) => a.categories(), (a) => a.recurring(), (a) => a.pendingTransactions(), (a) => a.transactions({ wallet_id: 1, limit: 500 }), (a) => a.budgets('2024-02'), (a) => a.budgetTotal('2024-02'),
-      (a) => a.summary('2024-02'), (a) => a.trend(36, '2025-12', undefined, 1), (a) => a.upcoming('2024-02-01', '2025-01-31'), (a) => a.exportCsv(), (a) => a.trash()];
+      (a) => a.summary('2024-02'), (a) => a.trend(36, '2025-12', undefined, 1), (a) => a.upcoming('2024-02-01', '2025-01-31'), (a) => a.exportCsv(), (a) => a.trash(), (a) => a.checkImport(['k1', 'k2', 'k3', 'k4', '🍜'])];
     let accepted = 0;
     for (let i = 0; i < 220; i++) {
       const got = await same(`#${s} bước ${i}`, pick(actions)());

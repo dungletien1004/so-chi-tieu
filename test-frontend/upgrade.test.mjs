@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createLocalApi } from '../public/js/api-local.js';
 import { newUid } from '../public/js/core.js';
-import { upgradeToV2 } from '../public/js/migrate.js';
+import { upgradeFromV1, upgradeToV3 } from '../public/js/migrate.js';
 import * as browser from '../public/js/schedule.js';
 import { createApp } from '../server/app.js';
 import { openDb } from '../server/db.js';
@@ -36,7 +36,7 @@ const read = async (blob) => { const { exported_at: _, ...data } = JSON.parse(aw
 test('nâng cấp: ví Tiền mặt, mọi giao dịch vào ví đó, sinh uid, không mất con số nào', async () => {
   const before = v1();
   const store = memStore(before);
-  await store.tx('readwrite', (db) => upgradeToV2(db, stamp));
+  await store.tx('readwrite', (db) => upgradeFromV1(db, stamp));
   const api = createLocalApi(store);
   await api.init();
 
@@ -93,21 +93,22 @@ test('nâng cấp cho cùng kết quả với server nâng cấp cùng dữ li�
   db.close();
 
   const store = memStore(data);
-  await store.tx('readwrite', (ops) => upgradeToV2(ops));
+  await store.tx('readwrite', (ops) => upgradeFromV1(ops));
   const fromBrowser = JSON.parse(await (await createLocalApi(store).backup()).text());
   const clean = (x) => JSON.parse(JSON.stringify(x, (key, v) => (key === 'uid' || key === 'exported_at' ? '*' : v)));
   for (const s of [fromServer, fromBrowser]) for (const x of [...s.wallets, ...s.categories]) x.updated_at = '*'; // thời điểm nâng cấp
   assert.deepEqual(clean(fromBrowser), clean(fromServer));
+  assert.ok(fromBrowser.transactions.every((x) => x.import_key === null));
 });
 
 test('nâng cấp hỏng ở bất kỳ bước nào thì sổ bản 1 còn nguyên', async () => {
-  const dump = (store) => store.tx('readonly', async (db) => Promise.all(['wallets', 'categories', 'transactions', 'budgets', 'meta', 'old'].map((n) => db.all(n))));
+  const dump = (store) => store.tx('readonly', async (db) => Promise.all(['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'import_keys', 'meta', 'old'].map((n) => db.all(n))));
   let failed = 0;
   for (let at = 1; ; at++) {
     const store = memStore(v1());
     const before = await dump(store);
     let n = 0;
-    const run = store.tx('readwrite', (db) => upgradeToV2(Object.fromEntries(Object.entries(db).map(([name, fn]) =>
+    const run = store.tx('readwrite', (db) => upgradeFromV1(Object.fromEntries(Object.entries(db).map(([name, fn]) =>
       [name, async (...args) => { if (++n === at) throw new Error('hỏng'); return fn(...args); }]))));
     if (await run.then(() => true, () => false)) break;
     assert.deepEqual(await dump(store), before, `hỏng ở thao tác ${at}`);
@@ -116,13 +117,27 @@ test('nâng cấp hỏng ở bất kỳ bước nào thì sổ bản 1 còn nguy
   assert.ok(failed >= 10);
   // Ghi trả về thành công nhưng nội dung sai cũng phải bị phát hiện.
   const store = memStore(v1());
-  await assert.rejects(store.tx('readwrite', (db) => upgradeToV2({ ...db, put: (n, x) => db.put(n, n === 'transactions' && x.id === 7 ? { ...x, amount: 1 } : x) })), /không khớp/);
+  await assert.rejects(store.tx('readwrite', (db) => upgradeFromV1({ ...db, put: (n, x) => db.put(n, n === 'transactions' && x.id === 7 ? { ...x, amount: 1 } : x) })), /không khớp/);
   assert.equal((await store.tx('readonly', (db) => db.get('transactions', 7))).amount, 45000);
+});
+
+test('từ bản 2 lên 3: chỉ thêm import_key null; hỏng giữa chừng thì còn nguyên', async () => {
+  const seed = memStore(v1());
+  await seed.tx('readwrite', (db) => upgradeFromV1(db, stamp));
+  const tables = await seed.tx('readonly', async (db) => Object.fromEntries(await Promise.all(['wallets', 'categories', 'transactions', 'budgets', 'meta', 'old'].map(async (n) => [n, await db.all(n)]))));
+  const before = { ...tables, transactions: tables.transactions.map(({ import_key, ...x }, i) => ({ ...x, deleted_at: i ? null : stamp, pending: i === 1 })) };
+  for (const broken of [true, false]) {
+    const store = memStore(before);
+    const run = store.tx('readwrite', (db) => upgradeToV3(broken ? { ...db, put: async (n, x) => { if (x.id === 9) throw new Error('hỏng'); return db.put(n, x); } } : db));
+    if (broken) await assert.rejects(run, /hỏng/); else await run;
+    const after = await store.tx('readonly', (db) => db.all('transactions'));
+    assert.deepEqual(after, broken ? before.transactions : before.transactions.map((x) => ({ ...x, import_key: null })));
+  }
 });
 
 test('sổ bản 1 trống', async () => {
   const store = memStore({});
-  await store.tx('readwrite', (db) => upgradeToV2(db));
+  await store.tx('readwrite', (db) => upgradeFromV1(db));
   const api = createLocalApi(store);
   await api.init();
   assert.deepEqual([(await api.wallets()).length, (await api.categories()).length, await api.beforeUpgrade()], [1, 13, null]);
