@@ -22,7 +22,7 @@ function row(x) {
       changed();
     } catch (e) {
       // 409: khoản này đã được nhập lại từ sao kê, khôi phục thì một khoản bị tính hai lần.
-      err.replaceChildren(h('p', {}, errorText(e)), ...(e.code === 'CONFLICT' ? [h('a', { href: href('giao-dich', { from: x.date, to: x.date }) }, t('Xem các khoản ngày {date}', { date: shortDate(x.date) }))] : []));
+      err.replaceChildren(h('p', {}, errorText(e)), ...(e.reason === 'IMPORT_KEY_ALIVE' ? [h('a', { href: href('giao-dich', { from: x.date, to: x.date }) }, t('Xem các khoản ngày {date}', { date: shortDate(x.date) }))] : []));
       err.hidden = false;
     }
   }, 'slim', { id: `t-back-${x.id}`, 'aria-describedby': `t-${x.id}` });

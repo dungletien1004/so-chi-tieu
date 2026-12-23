@@ -1,6 +1,7 @@
 // Kho lưu trong bộ nhớ, cùng giao diện với idb.js, có huỷ nguyên tử (kể cả bộ đếm mã). Dùng cho sổ mẫu và cho test.
 const KEY = {
-  wallets: 'id', categories: 'id', transactions: 'id', budgets: 'category_id', recurring: 'id', import_keys: 'key', meta: 'key', old: 'version',
+  wallets: 'id', categories: 'id', transactions: 'id', budgets: 'category_id', recurring: 'id', key_packs: 'id', meta: 'key', old: 'version',
+  import_keys: 'key', // chỉ có ở sổ bản 3, 4, để test nâng cấp
 };
 const clone = (x) => structuredClone(x);
 const given = (v) => v !== null && v !== undefined;
@@ -42,6 +43,7 @@ export function memStore(seed = {}) {
           return put(n, { ...v, [KEY[n]]: v[KEY[n]] ?? next[n] });
         },
         put,
+        putMany: async (n, rows) => { for (const x of rows) await put(n, x); },
         del: async (n, k) => { writable(); data[n].delete(k); },
         clear: async (n) => { writable(); data[n].clear(); },
       });

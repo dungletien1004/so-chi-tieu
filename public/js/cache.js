@@ -8,6 +8,9 @@ import { newUid } from './core.js';
 
 const KEY = { wallets: 'id', categories: 'id', transactions: 'id', budgets: 'category_id', recurring: 'id', import_keys: 'key', meta: 'key' };
 const TABLES = Object.keys(KEY);
+// Mỗi lần nhập sao kê thêm hàng nghìn khoá không bao giờ đổi, nên kho giữ chúng theo gói: { id, keys: [{ key, created_at }] }.
+const PACKS = 'key_packs';
+const CHUNK = 1000; // số lệnh ghi giữa hai lần nhường cho giao diện
 const FEW = 64; // ít thay đổi thì sửa tại chỗ, nhiều thì dựng lại danh sách
 
 /** Mới nhất trước. */
@@ -51,6 +54,25 @@ class Table {
     }
     this.rows = merge(cleared ? [] : this.rows, this.key, changes).sort(this.compare);
     this.dated = null;
+  }
+}
+
+/** Khoá sao kê: chỉ cần tra có hay không, không cần thứ tự, nên không tốn công sắp hàng chục nghìn chuỗi mỗi lần mở sổ. */
+class KeyTable {
+  constructor(packs) {
+    this.map = new Map();
+    for (const { keys } of packs) for (const x of keys) this.map.set(x.key, x);
+  }
+
+  get rows() { return [...this.map.values()]; }
+
+  get(k) { return this.map.get(k); }
+
+  compare() { return 0; }
+
+  apply(cleared, changes) {
+    if (cleared) this.map.clear();
+    for (const [k, x] of changes) this.map.set(k, x);
   }
 }
 
@@ -107,6 +129,30 @@ function writer(tables, db) {
       },
       by: async (n, index, key) => matching(await all(n), index, key),
       /** Chờ kho cấp mã đầu tiên; trong cùng transaction thì các mã sau tăng từng đơn vị nên không phải chờ nữa. */
+      /** Nhường cho giao diện giữa một việc dài. Phải là một yêu cầu thật tới kho, nếu không transaction tự đóng. */
+      pause: async () => { await db.get('meta', 'rev'); },
+      /** Ghi nhiều bản ghi đã có khoá, hoặc nhiều khoá sao kê. `onprogress(số đã ghi)`. */
+      putMany: async (n, rows, onprogress) => {
+        if (n === 'import_keys') {
+          for (let i = 0; i < rows.length; i += 5 * CHUNK) await db.add(PACKS, { keys: rows.slice(i, i + 5 * CHUNK) });
+          for (const x of rows) edits[n].changes.set(x.key, x);
+          return;
+        }
+        for (let i = 0; i < rows.length; i += CHUNK) {
+          const part = rows.slice(i, i + CHUNK);
+          await db.putMany(n, part);
+          for (const x of part) edits[n].changes.set(x[KEY[n]], x);
+          onprogress?.(i + part.length);
+        }
+        delete nextId[n];
+      },
+      /** Thêm nhiều bản ghi chưa có mã; trả các mã theo thứ tự. Kho cấp mã đầu, các mã sau nối tiếp trong cùng transaction. */
+      async addMany(n, rows, onprogress) {
+        if (!rows.length) return [];
+        const first = await this.add(n, rows[0]);
+        await this.putMany(n, rows.slice(1).map((x, i) => ({ id: first + 1 + i, ...x })), (done) => onprogress?.(done + 1));
+        return rows.map((_, i) => first + i);
+      },
       add: async (n, x) => {
         let k = nextId[n];
         if (k) track(db.add(n, x).then((got) => { if (got !== k) throw new Error('Mã tự cấp không khớp.'); }));
@@ -125,7 +171,7 @@ function writer(tables, db) {
         edits[n].changes.set(k, undefined);
       },
       clear: async (n) => {
-        track(db.clear(n));
+        track(db.clear(n === 'import_keys' ? PACKS : n));
         if (n in KEY) edits[n] = { cleared: true, changes: new Map() };
       },
     },
@@ -135,15 +181,15 @@ function writer(tables, db) {
   };
 }
 
-/** `store` có tx(mode, fn) với các thao tác all, get, add, put, del, clear (idb.js, hoặc kho giả lập khi test). */
+/** `store` có tx(mode, fn) với các thao tác all, get, add, put, del, clear và putMany (idb.js, hoặc memstore.js). */
 export function cachedStore(store) {
   let cache = null; // { rev, tables }
   let loading = null; // { rev, promise }: lần đọc toàn bộ đang chạy
 
   const revOf = async (db) => (await db.get('meta', 'rev'))?.rev ?? null;
   async function load(db, rev) {
-    const lists = await Promise.all(TABLES.map((n) => db.all(n)));
-    return { rev, tables: Object.fromEntries(TABLES.map((n, i) => [n, new Table(KEY[n], lists[i])])) };
+    const lists = await Promise.all(TABLES.map((n) => db.all(n === 'import_keys' ? PACKS : n)));
+    return { rev, tables: Object.fromEntries(TABLES.map((n, i) => [n, n === 'import_keys' ? new KeyTable(lists[i]) : new Table(KEY[n], lists[i])])) };
   }
   // Mã null (sổ vừa nâng cấp) không nhận dạng được trạng thái nào, nên không bao giờ coi là khớp.
   const fresh = (rev) => rev !== null && cache?.rev === rev;

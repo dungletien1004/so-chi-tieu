@@ -61,8 +61,8 @@ budgets(category_id INTEGER PK FK, monthly_limit INTEGER > 0)   -- hạn mức �
 ## Quy ước API
 
 - Tiền tố `/api`. JSON UTF-8 cả request và response.
-- Lỗi: status 4xx/5xx với body `{ "error": { "code": "VALIDATION|NOT_FOUND|CONFLICT|INTERNAL", "message": "thông báo tiếng Việt", "fields": { "amount": "..." } } }` (`fields` chỉ có khi VALIDATION).
-- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import`, `/api/transactions/import` và `/api/transactions/import/check` là 32 MB, `/api/restore` là 128 MB (vượt -> 413). Chỉ server có giới hạn này; chế độ trình duyệt không giới hạn kích thước.
+- Lỗi: status 4xx/5xx với body `{ "error": { "code": "VALIDATION|NOT_FOUND|CONFLICT|INTERNAL", "message": "thông báo tiếng Việt", "fields": { "amount": "..." } } }` (`fields` chỉ có khi VALIDATION). Có thể thêm `reason` và `detail` cho máy đọc, xem "Lý do lỗi".
+- Tháng: `YYYY-MM`. Ngày: `YYYY-MM-DD`. Body request giới hạn 2 MB, riêng `/api/import` là 32 MB, còn `/api/restore`, `/api/transactions/import` và `/api/transactions/import/check` là 128 MB (vượt -> 413). Chỉ server có giới hạn này; chế độ trình duyệt không giới hạn kích thước.
 - Đối tượng Category: `{ id, name, type, color, icon }`.
 - Đối tượng Transaction: `{ id, date, type, amount, category_id, note, created_at }`.
 
@@ -174,7 +174,7 @@ Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at
 - `POST/PUT` nhận thêm `wallet_id?`, `to_wallet_id?` theo bảng quy tắc trên.
 - `GET /api/transactions` thêm lọc `wallet_id` (khớp `wallet_id` hoặc `to_wallet_id`); `type` nhận cả 4 giá trị. `sum_income`/`sum_expense` chỉ cộng income/expense.
 - `DELETE /api/transactions/:id` giờ là **xoá mềm** (đặt `deleted_at`) -> 204. Riêng giao dịch `pending` thì xoá hẳn (nghĩa là "bỏ qua kỳ này").
-- `POST /api/transactions/bulk` body `{ ids: number[] (1..1000), action: 'delete'|'set_category'|'set_wallet', category_id?, wallet_id? }` -> `{ affected }`. Nguyên tử: một id không tồn tại/đã xoá, hoặc `set_category` gặp giao dịch khác type với danh mục, hoặc `set_wallet` làm transfer có hai ví trùng nhau -> 400, không đổi gì.
+- `POST /api/transactions/bulk` body `{ ids: number[] (1..100.000), action: 'delete'|'restore'|'set_category'|'set_wallet', category_id?, wallet_id?, skip_missing?: boolean = false }` -> `{ affected }`. Nguyên tử: một id không tồn tại/đã xoá, hoặc `set_category` gặp giao dịch khác type với danh mục, hoặc `set_wallet` làm transfer có hai ví trùng nhau -> 400, không đổi gì.
 - `POST /api/transactions/:id/confirm` body tuỳ chọn `{ amount?, date? }` -> Transaction với `pending: false`. 409 nếu không pending.
 - `GET /api/transactions/pending` -> `Transaction[]` theo date tăng dần.
 
@@ -183,8 +183,8 @@ Người dùng thường nhập các kỳ sao kê chồng nhau. Mỗi giao dịc
 
 | Method | Path | Ghi chú |
 |---|---|---|
-| POST | `/api/transactions/import/check` | body `{ keys: string[] (1..5000) }` -> `{ existing: string[], deleted: string[] }`. `existing`: các khoá đã từng nhập, giữ thứ tự đầu vào. `deleted`: phần của `existing` không còn giao dịch chưa xoá nào mang nó, để giao diện báo "N khoản bạn đã xoá trước đây" và mời nhập lại |
-| POST | `/api/transactions/import` | body `{ items: [...] (1..5000), force?: boolean = false }`, mỗi item như body POST giao dịch, `import_key` bắt buộc -> 200 `{ imported, skipped }`. Nguyên tử: một item sai thì 400 và không ghi gì |
+| POST | `/api/transactions/import/check` | body `{ keys: string[] (1..100.000) }` -> `{ existing: string[], deleted: string[] }`. `existing`: các khoá đã từng nhập, giữ thứ tự đầu vào. `deleted`: phần của `existing` không còn giao dịch chưa xoá nào mang nó, để giao diện báo "N khoản bạn đã xoá trước đây" và mời nhập lại |
+| POST | `/api/transactions/import` | body `{ items: [...] (1..100.000), force?: boolean = false }`, mỗi item như body POST giao dịch, `import_key` bắt buộc -> 200 `{ imported, skipped, ids }`. Nguyên tử: một item sai thì 400 và không ghi gì |
 
 `POST/PUT /api/transactions` cũng nhận `import_key?`.
 
@@ -216,7 +216,7 @@ Xoá danh mục: 409 nếu còn giao dịch **chưa xoá** hoặc quy tắc đ�
 |---|---|---|
 | GET | `/api/recurring` | `Recurring[]`, mỗi cái có thêm `next_date` (null nếu đã hết) |
 | POST | `/api/recurring` | 201. Validate theo bảng quy tắc loại giao dịch (không có adjustment) |
-| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400). Nhận thêm `resume_from?` khi quy tắc đang chạy hoặc đang được bật lại, để bỏ qua các kỳ lùi ngày do tạm dừng hay do đổi lịch |
+| PUT | `/api/recurring/:id` | sửa chỉ ảnh hưởng các kỳ chưa sinh; không đổi được `start_date` khi `generated_count > 0` (400). `POST` cũng nhận `resume_from?`. Nhận thêm `resume_from?` khi quy tắc đang chạy hoặc đang được bật lại, để bỏ qua các kỳ lùi ngày do tạm dừng hay do đổi lịch |
 | DELETE | `/api/recurring/:id` | 204; giao dịch đã sinh được giữ, `recurring_id` của chúng thành null; giao dịch pending của quy tắc bị xoá |
 | POST | `/api/recurring/run` | body `{ today: 'YYYY-MM-DD' }` -> `{ created, pending }` (số giao dịch tạo mới trong lần gọi này, và tổng số đang pending). Idempotent. Mỗi lần tối đa 1000 kỳ mỗi quy tắc: client gọi lặp tới khi `created = 0` |
 | GET | `/api/recurring/upcoming?from&to` | `[{ recurring_id, date, type, amount, category_id, wallet_id, to_wallet_id, note }]` các kỳ **chưa sinh** trong khoảng (tối đa 366 ngày, 500 phần tử), tăng dần theo ngày |
@@ -256,6 +256,27 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - Mã tự cấp luôn lớn hơn mọi mã từng có trong bảng đó, kể cả mã đã xoá và mã có trước khi restore.
 - PUT/DELETE theo id: 404 → lỗi trường → 409.
 
+### Lý do lỗi
+Đối tượng lỗi có thể có `reason` (mã ổn định) và `detail` (số liệu đi kèm). Câu trong `message` có thể đổi, `reason` thì không. Mọi lỗi 409 đều có `reason`. Lỗi VALIDATION không có `reason` nghĩa là chỉ cần xem `fields`. Hai adapter trả cùng `reason` và `detail`. Câu chữ vi/en cho từng mã: `public/js/reasons.js`.
+
+| `reason` | Status | `detail` | Khi nào |
+|---|---|---|---|
+| `NAME_TAKEN` | 409 | `entity`: `wallet`/`category`; `name` đã chuẩn hoá | Trùng tên |
+| `HAS_TRANSACTIONS` | 409 | `entity`; `count`: mọi giao dịch chưa xoá; `pending`: phần đang chờ trong số đó | Xoá ví hoặc danh mục còn giao dịch |
+| `HAS_RECURRING` | 409 | `entity`; `count` | Xoá ví hoặc danh mục đang có quy tắc dùng |
+| `LAST_ACTIVE_WALLET` | 409 | `action`: `archive`/`delete` | Lưu trữ hoặc xoá ví cuối cùng còn hoạt động |
+| `NOT_PENDING` | 409 | | `confirm` một khoản không chờ |
+| `IMPORT_KEY_ALIVE` | 409 | `count`: số khoản bị vướng | Khôi phục sẽ làm một dòng sao kê được tính hai lần |
+| `TRANSACTIONS_MISSING` | 400 (`ids`) | | `bulk` có mã không còn, hoặc không nằm trong thùng rác với `restore` |
+| `CATEGORY_TYPE_MISMATCH` | 400 (`category_id`) | | `bulk` `set_category` gặp khoản khác loại |
+| `SAME_WALLET` | 400 (`wallet_id`) | | `bulk` `set_wallet` làm chuyển khoản có hai ví trùng nhau |
+| `INTO_NOT_FOUND`, `INTO_SAME`, `INTO_TYPE_MISMATCH` | 400 (`into_id`) | | Đích của `merge` không có, trùng nguồn, khác loại |
+| `EXPENSE_ONLY` | 400 (`category_id`) | | Đặt hạn mức cho danh mục thu |
+| `ITEMS_INVALID` | 400 | `count`: tổng số lỗi, kể cả phần không liệt kê | `transactions/import` có item sai |
+| `CSV_EMPTY`, `CSV_BAD_HEADER` | 400 (`csv`) | | File CSV trống, hoặc thiếu cột |
+| `BACKUP_VERSION` | 400 (`version`) | | Bản sao lưu không được hỗ trợ |
+| `BACKUP_INVALID` | 400 | `count`: tổng số lỗi | Bản sao lưu có bản ghi sai |
+
 ### Bảng quy tắc loại giao dịch (dùng chung cho giao dịch và quy tắc định kỳ)
 - `wallet_id` không tồn tại hoặc không phải số: (`wallet_id`).
 - `transfer`/`adjustment` có `category_id` khác null: (`category_id`). `income`/`expense` thiếu, không tồn tại, hoặc khác type: (`category_id`).
@@ -291,9 +312,11 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - `pending` sắp theo `date`, rồi id, đều tăng dần.
 - `bulk`:
   - Mã lặp chỉ tính một lần; `affected` = số mã khác nhau.
-  - Bước 1, gom lỗi: (`ids`) không phải mảng 1..1000 số nguyên dương; (`action`); (`category_id`) khi `set_category` mà danh mục không tồn tại; (`wallet_id`) khi `set_wallet` mà ví không tồn tại.
+  - Bước 1, gom lỗi: (`ids`) không phải mảng 1..100.000 số nguyên dương; (`action`); (`category_id`) khi `set_category` mà danh mục không tồn tại; (`wallet_id`) khi `set_wallet` mà ví không tồn tại.
+  - (`skip_missing`) sai kiểu: gom chung ở bước 1; theo quy tắc cờ chung. `skip_missing: true` thì mã không tồn tại hoặc đã xoá được bỏ qua thay vì báo lỗi ở bước 2, và `affected` chỉ đếm khoản thật sự đổi (có thể là 0). Các kiểm tra khác giữ nguyên. Dùng để hoàn tác một lô mà vài khoản đã bị xoá tay.
   - Bước 2: (`ids`) có mã không tồn tại hoặc đã xoá.
   - Bước 3: (`category_id`) có giao dịch khác type với danh mục, gồm mọi `transfer`/`adjustment`; (`wallet_id`) có chuyển khoản mà ví đến chính là ví mới.
+  - `restore`: đưa khoản trong thùng rác trở lại. Ở bước 2, (`ids`) có mã **không** nằm trong thùng rác. Sau bước 2 → 409 `IMPORT_KEY_ALIVE` theo đúng quy tắc của `/trash/:id/restore`, thêm trường hợp hai khoản cùng `import_key` được khôi phục trong một lượt; `skip_missing` không bỏ qua lỗi này. Dùng để hoàn tác việc xoá N khoản bằng một lời gọi.
   - `set_wallet` chỉ đổi ví đi. Khoản pending được phép; `delete` xoá hẳn khoản pending và xoá mềm khoản khác.
 
 ### Khoá chống trùng và nhập theo lô
@@ -302,11 +325,12 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - **Ghi nhớ khoá:** mọi khoá khác null đi qua `POST /transactions`, `PUT /transactions/:id` hoặc `POST /transactions/import` đều vào `import_keys` nếu chưa có (`created_at` = lúc ghi nhớ lần đầu). Chỉ restore mới thay danh sách này. Xoá mềm, xoá hẳn, làm trống thùng rác, xoá ví hay danh mục đều không đụng tới nó.
 - `POST`/`PUT` một giao dịch lẻ **không** từ chối khoá đã có, và nhiều giao dịch được mang cùng khoá. Muốn nhập lại cả lô đã xoá thì dùng `import` với `force`.
 - `import/check`:
-  - (`keys`) khi không phải mảng 1..5000, hoặc có phần tử không phải chuỗi 1..300 ký tự sau khi cắt.
+  - (`keys`) khi không phải mảng 1..100.000, hoặc có phần tử không phải chuỗi 1..300 ký tự sau khi cắt.
   - Cả `existing` và `deleted` trả nguyên chuỗi client gửi (chưa cắt), theo thứ tự đầu vào; khoá lặp trong đầu vào thì cũng lặp trong kết quả. Không ghi gì.
   - "Giao dịch chưa xoá" = `deleted_at` null, gồm cả khoản pending. Giao dịch nằm trong thùng rác tính là đã xoá.
 - `import`:
-  - (`items`) khi không phải mảng 1..5000 và (`force`) khi sai kiểu, gom chung → lỗi từng item, gom chung. `force` theo quy tắc cờ chung: nhận cả `1`/`0`, `null` là lỗi.
+  - `ids`: mã các giao dịch vừa tạo, theo thứ tự item được nhập (item bị bỏ qua không có chỗ), nên `ids.length = imported`.
+  - (`items`) khi không phải mảng 1..100.000 và (`force`) khi sai kiểu, gom chung → lỗi từng item, gom chung. `force` theo quy tắc cờ chung: nhận cả `1`/`0`, `null` là lỗi.
   - Khoá lỗi dạng `items[3].amount`; item không phải đối tượng là `items[3]`. Chỉ báo 20 lỗi đầu theo thứ tự item. Mọi item đều được kiểm tra, kể cả item sẽ bị bỏ qua vì trùng khoá.
   - Thiếu khoá, hoặc khoá rỗng: (`items[i].import_key`).
   - `force: true`: chỉ bỏ qua item có khoá đang gắn với một giao dịch chưa xoá, hoặc trùng khoá với item đứng trước trong lô. Khoá chỉ còn trong `import_keys` (giao dịch đã xoá mềm hay xoá hẳn) thì được nhập lại, thành giao dịch mới. Bản cũ trong thùng rác giữ nguyên, nhưng không khôi phục được (409) chừng nào bản nhập lại chưa bị xoá.
@@ -339,13 +363,13 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - DELETE: xoá hẳn khoản pending của quy tắc. Giao dịch còn lại, kể cả trong thùng rác, có `recurring_id` null nhưng giữ `occurrence_date`.
 
 #### Bỏ qua kỳ lùi ngày: `resume_from`
-- Mọi PUT mà sau đó quy tắc có `active = true` (đang chạy sẵn hoặc vừa bật lại) nhận thêm `resume_from: 'YYYY-MM-DD'`. Mọi kỳ chưa sinh có ngày **trước** `resume_from` bị bỏ qua; kỳ rơi đúng `resume_from` vẫn được sinh.
+- POST, và mọi PUT, mà sau đó quy tắc có `active = true` nhận thêm `resume_from: 'YYYY-MM-DD'`. Mọi kỳ chưa sinh có ngày **trước** `resume_from` bị bỏ qua; kỳ rơi đúng `resume_from` vẫn được sinh.
 - Không gửi `resume_from` thì `run` sau đó **sinh bù mọi kỳ chưa sinh**: các kỳ trong lúc tạm dừng, và cả các kỳ lùi ngày xuất hiện do đổi `freq`, `interval`, `end_date` hoặc `max_count`. Ví dụ: hằng tháng từ 1/1, ngày 28/3 đổi sang hằng tuần thì lần `run` kế tiếp sinh ngay các kỳ 4, 11, 18, 25/3. Giao diện nên gửi ngày hôm nay khi bật lại và khi người dùng đổi lịch, trừ khi họ chọn sinh bù.
 - **Đổi `start_date`** (chỉ được khi `generated_count = 0`) xoá dấu bỏ qua cũ: `last_generated` về null, nên các kỳ của lịch mới được sinh từ đầu. Nếu cùng yêu cầu có `resume_from` thì `last_generated` tính lại hoàn toàn theo lịch mới và `resume_from`, không xét dấu cũ.
 - Cách tính (hàm `skipBefore`): `last_generated` = kỳ cuối cùng có ngày < `resume_from`, tính theo lịch **sau khi áp các thay đổi trong cùng yêu cầu PUT**, và không bao giờ lùi so với giá trị cũ (trừ khi đổi `start_date`, như trên). Không có kỳ nào như vậy thì giữ nguyên. Phép tính này không xét `end_date` và `max_count`.
 - `generated_count` không đổi, nên kỳ bỏ qua không tiêu hao `max_count`. Hệ quả: `last_generated` có thể khác null khi `generated_count = 0`.
 - Ví dụ: hằng tháng từ 31/1/2024, `max_count` 4, đã sinh kỳ 31/1, tạm dừng, bật lại với `resume_from: '2024-04-30'` → `last_generated` = 2024-03-31, `next_date` = 2024-04-30, và còn sinh đúng 3 kỳ: 30/4, 31/5, 30/6.
-- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi gửi trong POST, hoặc khi `active` sau yêu cầu là false. Nếu chính `active` sai kiểu thì không xét điều kiện về `active`: `resume_from` đúng định dạng chỉ báo (`active`), sai định dạng báo cả (`active`) và (`resume_from`).
+- (`resume_from`) khi sai định dạng (kể cả `null`), hoặc khi `active` sau yêu cầu là false. Nếu chính `active` sai kiểu thì không xét điều kiện về `active`: `resume_from` đúng định dạng chỉ báo (`active`), sai định dạng báo cả (`active`) và (`resume_from`).
 - `resume_from` không được lưu và không có trong phản hồi.
 
 ### CSV
@@ -381,5 +405,5 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 ### Nâng cấp dữ liệu từ bản cũ
 - Từ schema 2 (chưa có khoá chống trùng) lên 3: mọi `import_key` là null, `import_keys` rỗng, không đổi gì khác. Số phiên bản schema này là của kho dữ liệu; `version` của file backup vẫn là 2.
 - Từ bản 1: giữ nguyên id và mọi trường cũ; `updated_at` của giao dịch = `created_at`; ví, `uid`, `sort_order` như mô tả ở trên.
-- Trình duyệt: IndexedDB có số phiên bản riêng, 1 đến 3 trùng với server, 4 chỉ bỏ các chỉ mục không còn dùng và không đổi dữ liệu. Mã cũ không mở được sổ bản 4 nên không thể ghi mà tab mới không biết. Nâng cấp trong một transaction `versionchange`; lỗi ở đâu thì sổ cũ còn nguyên. Khi đi từ bản 1, dữ liệu cũ được giữ thêm dưới dạng file backup bản 1 cho tới khi người dùng xoá sạch dữ liệu.
+- Trình duyệt: IndexedDB có số phiên bản riêng, 1 đến 3 trùng với server; 4 bỏ các chỉ mục không còn dùng; 5 gom khoá sao kê thành gói (`key_packs`) để nhập lô lớn nhanh hơn. Bản 4 và 5 không đổi nội dung dữ liệu. Mã cũ không mở được sổ bản mới nên không thể ghi mà tab mới không biết. Nâng cấp trong một transaction `versionchange`; lỗi ở đâu thì sổ cũ còn nguyên. Khi đi từ bản 1, dữ liệu cũ được giữ thêm dưới dạng file backup bản 1 cho tới khi người dùng xoá sạch dữ liệu.
 - Chỉ server: trước khi nâng cấp, file DB được chép thành `<tên file>.truoc-nang-cap-v<phiên bản cũ>.bak` ở cùng thư mục (ví dụ `sochitieu.db.truoc-nang-cap-v2.bak`). Bản chép đã có thì không bao giờ ghi đè: nội dung giống hệt thì không chép thêm, khác (người dùng đã quay về bản cũ và ghi tiếp) thì bản mới mang số: `.2.bak`, `.3.bak`… Không chép được thì server dừng với thông báo và không nâng cấp. Không áp dụng cho `:memory:` và DB mới tạo.

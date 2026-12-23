@@ -85,7 +85,9 @@ export default {
   'Không đổi được ngày bắt đầu khi đã có kỳ được tạo.': 'The start date can’t change once entries have been created.',
   'Số kỳ phải là số nguyên từ 1 đến 1000.': 'The number of times must be a whole number from 1 to 1000.',
   'Chọn cách ghi: tự động hoặc chờ xác nhận.': 'Choose whether to add it automatically or wait for confirmation.',
-  'Chỉ dùng được khi sửa một khoản định kỳ đang chạy hoặc bật lại nó.': 'This only applies when editing or resuming an active recurring entry.',
+  'Chỉ dùng được khi khoản định kỳ đang chạy.': 'This only applies to an active recurring entry.',
+  'Không khôi phục được vì {n} khoản đang có bản khác trong sổ từ cùng dòng sao kê. Xoá các bản đó trước nếu muốn dùng bản này.':
+    'This can’t be restored because {n} entry has another copy in your book from the same statement line. Delete that copy first.|These can’t be restored because {n} entries have other copies in your book from the same statement lines. Delete those copies first.',
   'Đang nâng cấp sổ lên bản mới: {percent}. Đừng đóng trang này.': 'Upgrading your book: {percent}. Keep this page open.',
   'Chọn từ 1 đến {max} giao dịch.': 'Select between 1 and {max} entries.',
   'Phải gồm đủ mọi mục, mỗi mục đúng một lần.': 'Every item must be included exactly once.',
@@ -107,6 +109,8 @@ export default {
   'Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.':
     'Your book is open in another tab, so it couldn’t be upgraded. Close other Sổ Chi Tiêu tabs and try again.',
   'Sổ này đã được mở bằng phiên bản mới hơn. Tải lại trang để dùng bản mới.': 'This book was opened with a newer version. Reload to use it.',
+  'Trình duyệt chưa mở được sổ. Dữ liệu của bạn không bị ảnh hưởng. Hãy thử lại; nếu vẫn vậy, đóng các tab Sổ Chi Tiêu khác.':
+    'The browser hasn’t opened your book. Your data isn’t affected. Try again; if that doesn’t help, close other Sổ Chi Tiêu tabs.',
   'Tải dữ liệu cũ về máy': 'Download my existing data',
 
   'Đã có danh mục “{name}”. Hãy đặt tên khác.': 'There is already a category named “{name}”. Choose another name.',

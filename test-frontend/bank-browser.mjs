@@ -62,6 +62,7 @@ const FILES = {
   'usd.csv': csv([['Currency', 'USD'], ['Date', 'Debit', 'Credit', 'Balance', 'Description'], ['01/09/2026', '', '5000', '15000', 'IN'], ['02/09/2026', '2000', '', '13000', 'OUT'], ['03/09/2026', '1000', '', '12000', 'OUT']]),
   'co-mat-khau.xlsx': ole(['EncryptedPackage', 'EncryptionInfo']),
   'cu.xls': ole(['Workbook']),
+  'ghi-chu.txt': new TextEncoder().encode('Hôm nay đi chợ, mua rau.\nTối nấu cơm.\nMai, mốt, rồi ngày kia nghỉ.\n'),
   'saoke.pdf': new TextEncoder().encode('%PDF-1.7\n1 0 obj'),
   'lon.csv': bigCsv(50000),
 };
@@ -273,7 +274,8 @@ async function scenario(page, base, mode) {
   await page.wait('cả nhóm được gán', () => [2, 3].every((i) => document.getElementById(`bank-cat-${i}`).textContent.includes('Hoá đơn')) && !document.getElementById('bank-group-0') && !document.querySelector('dialog[open]'));
   await page.click('#bank-cat-0');
   await page.click('dialog .cat-more', '🛒');
-  await page.wait('hết hộp', () => !document.querySelector('dialog[open]'));
+  // Sự kiện đóng hộp đến sau khi hộp biến mất, nên phải chờ chính lựa chọn hiện ra.
+  await page.wait('đã gán', () => document.getElementById('bank-cat-0').textContent.includes('Mua sắm') && !document.querySelector('dialog[open]'));
   await page.click('#bank-go');
   await page.step('Đã nhập 4 khoản');
   await page.click('#bank-again');
@@ -353,7 +355,7 @@ async function scenario(page, base, mode) {
 
   // 7. File bị từ chối, và file ngoại tệ bị khoá nút nhập.
   await page.click('.bank-bar .btn', 'Bỏ, không nhập');
-  for (const [name, title] of [['co-mat-khau.xlsx', 'File có mật khẩu'], ['cu.xls', 'Định dạng Excel cũ'], ['saoke.pdf', 'Đây là file PDF']]) {
+  for (const [name, title] of [['co-mat-khau.xlsx', 'File có mật khẩu'], ['cu.xls', 'Định dạng Excel cũ'], ['saoke.pdf', 'Đây là file PDF'], ['ghi-chu.txt', 'File này không phải bảng sao kê']]) {
     await pickFile(page, name);
     await page.step(title);
     if (name.startsWith('co-')) await page.shot(at('390-11-co-mat-khau'));
@@ -442,9 +444,16 @@ async function scenario(page, base, mode) {
   const time = {};
   let t0 = Date.now();
   const lap = (name) => { time[name] = Date.now() - t0; t0 = Date.now(); };
-  await page.run(() => { window.longest = 0; });
+  await page.run(() => {
+    window.longest = 0;
+    window.parts = [];
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLProgressElement.prototype, 'value');
+    Object.defineProperty(HTMLProgressElement.prototype, 'value', { configurable: true, get, set(v) { window.parts.push(v); set.call(this, v); } });
+  });
   await pickFile(page, 'lon.csv');
   await page.step('Sao kê này');
+  const parts = await page.run(() => window.parts);
+  assert.ok(parts.length > 10 && parts.at(-1) === 1, `thanh tiến độ: ${parts.length} lần`);
   lap('đọc');
   time['đứng lâu nhất khi đọc'] = Math.round(await page.run(() => window.longest));
   await newWallet(page, 'Lớn');
@@ -455,15 +464,20 @@ async function scenario(page, base, mode) {
   assert.ok(await page.run(() => document.querySelectorAll('.bank-row').length) <= 100);
   await page.run(() => { const p = document.getElementById('bank-page'); p.value = '500'; p.dispatchEvent(new Event('change')); });
   assert.match(await page.text(), /Dòng 49\.901–50\.000 trên 50\.000/);
+  await page.run(() => { window.longest = 0; });
   t0 = Date.now();
   await page.click('#bank-go');
   await until('đã nhập 50.000', () => page.run(() => document.getElementById('bank-step')?.textContent.startsWith('Đã nhập 50.000')), 600000);
   lap('ghi');
+  time['đứng lâu nhất khi ghi'] = Math.round(await page.run(() => { const n = window.longest; window.longest = 0; return n; }));
   assert.equal(await count(page), start + 50000);
   t0 = Date.now();
   await page.click('#bank-undo-last');
   await until('đã hoàn tác 50.000', () => page.run(() => document.getElementById('bank-step')?.textContent.startsWith('Đã hoàn tác')), 900000);
   lap('hoàn tác');
+  time['đứng lâu nhất khi hoàn tác'] = Math.round(await page.run(() => window.longest));
+  // Ngưỡng rộng: chỉ để bắt việc lại ghi từng khoản một hoặc làm đứng giao diện.
+  assert.ok(time.ghi < 15000 && time['hoàn tác'] < 15000 && time['đứng lâu nhất khi ghi'] < 1000 && time['đứng lâu nhất khi hoàn tác'] < 1000, JSON.stringify(time));
   assert.equal(await count(page), start);
   console.log(`    50.000 dòng (ms): ${JSON.stringify(time)}`);
 

@@ -77,21 +77,24 @@ test('hai tab ghi dồn dập cùng lúc: không mất khoản nào, hai bên th
 });
 
 test('kho hỏng ở bất kỳ lệnh ghi nào: bộ nhớ vẫn đúng như kho', async () => {
-  const raw = memStore();
-  const store = watched(raw);
-  const api = createLocalApi(store);
-  await api.init();
-  for (let i = 0; i < 4; i++) await api.createTransaction(tx({ import_key: `k${i}` }));
-  await api.createRecurring({ ...tx({ date: undefined }), freq: 'monthly', interval: 1, start_date: '2026-01-31', mode: 'confirm' });
-  const before = await dump(api);
-  const works = [() => api.createTransaction(tx({ import_key: 'mới' })), () => api.bulkTransactions({ ids: [1, 2, 3], action: 'delete' }), () => api.mergeCategory(1, 2), () => api.runRecurring('2026-03-31'), () => api.wipe(),
-    () => api.importTransactions([tx({ import_key: 'a' }), tx({ import_key: 'b' })]), () => api.restore(JSON.stringify({ ...before, transactions: [] }))];
+  const big = Array.from({ length: 2500 }, (_, i) => tx({ import_key: `lô ${i}` }));
+  const works = [(api) => api.createTransaction(tx({ import_key: 'mới' })), (api) => api.bulkTransactions({ ids: [1, 2, 5], action: 'delete' }), (api) => api.mergeCategory(1, 2), (api) => api.runRecurring('2026-03-31'), (api) => api.wipe(),
+    (api) => api.importTransactions(big), (api, before) => api.restore(JSON.stringify({ ...before, transactions: before.transactions.slice(1) }))];
   for (const work of works) {
-    for (let at = 1; at <= 3; at++) {
+    for (let at = 1; ; at++) {
+      const raw = memStore();
+      const store = watched(raw);
+      const api = createLocalApi(store);
+      await api.init();
+      for (let i = 0; i < 4; i++) await api.createTransaction(tx({ import_key: `k${i}` }));
+      await api.createRecurring({ ...tx({ date: undefined }), freq: 'monthly', interval: 1, start_date: '2026-01-31', mode: 'confirm' });
+      await api.runRecurring('2026-01-31');
+      const before = await dump(api);
       let n = 0;
-      store.sabotage = (name) => { if (['add', 'put', 'del', 'clear'].includes(name) && ++n === at) throw new Error('đĩa đầy'); };
-      await assert.rejects(work(), /đĩa đầy/);
+      store.sabotage = (name) => { if (['add', 'put', 'putMany', 'del', 'clear'].includes(name) && ++n === at) throw new Error('đĩa đầy'); };
+      const failed = await work(api, before).then(() => false, (e) => { assert.match(e.message, /đĩa đầy/); return true; });
       store.sabotage = null;
+      if (!failed) { assert.ok(at > 2, 'phải có ít nhất dữ liệu và mã phiên bản'); break; }
       assert.deepEqual(await dump(api), before);
       assert.deepEqual(await dump(createLocalApi(raw)), before);
     }

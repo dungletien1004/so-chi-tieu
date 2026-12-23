@@ -28,6 +28,10 @@ const result = await parseStatement(bytes, options);
 | `savedMappings` | `{ [fingerprint]: { columns, amountSign?, dateOrder? } }`. Tiêu đề trùng dấu vân tay thì dùng lại. Được bỏ qua khi có `mapping`. |
 | `today` | `YYYY-MM-DD`, để phát hiện ngày ở tương lai. Mặc định là hôm nay theo UTC. |
 | `DOMParser` | Lớp thay thế, chỉ cần khi test. |
+| `onProgress` | `(phần, giai đoạn)`: `phần` là ước lượng từ 0 tới 1, chỉ tăng; `giai đoạn` là `unzip` (giải nén), `cells` (đọc ô) hoặc `rows` (dựng giao dịch). Lần cuối luôn là 1 khi thành công. |
+| `signal` | `AbortSignal`. Bị huỷ thì hàm ném `signal.reason` (thường là `AbortError`), không phải `StatementError`. |
+
+Có `onProgress` hoặc `signal` thì thư viện nghỉ một nhịp sau mỗi khoảng 40 ms, nên chạy ở luồng chính vẫn bấm được nút Huỷ. Riêng ruột HTML: `DOMParser` chạy một mạch nên chỉ dừng được sau khi nó xong.
 
 **`mapping`:** `{ sheet?, headerRows?, firstRow?, columns, amountSign?, dateOrder? }`
 
@@ -109,13 +113,15 @@ const result = await parseStatement(bytes, options);
 | `PASSWORD_PROTECTED` | XLSX mã hoá hoặc ZIP đặt mật khẩu | |
 | `LEGACY_XLS` | `.xls` nhị phân (Excel 97–2003) | |
 | `PDF` | File PDF | |
-| `UNSUPPORTED_FORMAT` | Định dạng khác | `kind`: `xlsb`, `ods`, `docx`, `zip`, `spreadsheetml`, `mhtml`, `image`, `unknown` |
+| `UNSUPPORTED_FORMAT` | Định dạng khác | `kind`: `xlsb`, `ods`, `docx`, `zip`, `spreadsheetml`, `mhtml`, `image`, `text`, `unknown` |
 | `ZIP64` | ZIP64 | |
 | `NO_DEFLATE_RAW` | Trình duyệt không giải nén được | |
 | `NO_HTML_PARSER` | Không có `DOMParser` (Web Worker) | |
 | `CORRUPT_FILE` | File hỏng, cắt cụt, sai CRC | `why`: mã gỡ lỗi, không hiện cho người dùng |
 | `INVALID_MAPPING` | `mapping` hoặc `savedMappings` không dùng được | `field` |
 | `INTERNAL` | Lỗi lập trình | xem `cause` |
+
+**`kind: 'text'`:** file chữ không giống bảng. Chỉ báo khi **không** nhận ra gì cả: không có dòng `sep=`, không dòng tiêu đề nào có từ hai tên cột quen, số dư không giúp suy ra cột, không dòng nào có cả ngày lẫn số tiền, và không có số ô nào lặp lại đủ nhiều (từ 2 dòng và nửa số dòng; nếu chỉ có hai ô thì từ 3 dòng và 80%). Có một trong các dấu hiệu đó thì vẫn trả `mapping` như trước. Không áp dụng khi truyền `mapping`.
 
 ## 4. Cảnh báo
 
@@ -261,6 +267,7 @@ Trong bảng, `{…}` là tham số. Nên định dạng tiền trước khi ch�
 | `LEGACY_XLS` | Đây là định dạng Excel cũ (.xls). Hãy mở bằng Excel hoặc Google Trang tính, lưu thành .xlsx rồi chọn lại. | This is the old Excel format (.xls). Open it in Excel or Google Sheets, save it as .xlsx, then choose it again. |
 | `PDF` | Chưa đọc được PDF. Hãy tải bản Excel hoặc CSV nếu ngân hàng có. | PDF files can't be read yet. Download the Excel or CSV version if your bank offers one. |
 | `UNSUPPORTED_FORMAT` | Chưa đọc được loại file này. Hãy dùng file .xlsx hoặc .csv. | This file type isn't supported. Use an .xlsx or .csv file. |
+| `UNSUPPORTED_FORMAT`, `kind: 'text'` | File này chỉ có chữ, không có bảng giao dịch. Hãy tải sao kê dạng Excel hoặc CSV từ ngân hàng. | This file only has text, not a table of transactions. Download the Excel or CSV statement from your bank. |
 | `UNSUPPORTED_FORMAT`, `kind: 'zip'` | Đây là file nén. Hãy giải nén rồi chọn file sao kê bên trong. | This is a zip archive. Extract it, then choose the statement inside. |
 | `ZIP64` | Chưa đọc được kiểu nén của file này. Hãy mở bằng Excel, lưu lại thành .xlsx rồi chọn lại. | This file is packed in a way that can't be read. Open it in Excel, save it as .xlsx, then choose it again. |
 | `NO_DEFLATE_RAW` | Trình duyệt này quá cũ để đọc file Excel. Hãy cập nhật trình duyệt, hoặc dùng file CSV. | This browser is too old to read Excel files. Update it, or use a CSV file. |
@@ -387,7 +394,7 @@ Màn hình `#/nhap-sao-ke` nằm ở `public/js/views/statement.js`, các phần
 
 | File | Việc |
 |---|---|
-| `reader.js`, `worker.js` | Chạy `parseStatement` trong Web Worker, huỷ được. Không có Worker kiểu module, hoặc gặp `NO_HTML_PARSER`, thì đọc ở luồng chính |
+| `reader.js`, `worker.js` | Chạy `parseStatement` trong Web Worker, có tiến độ, huỷ được. Không có Worker kiểu module, hoặc gặp `NO_HTML_PARSER`, thì đọc ở luồng chính |
 | `texts.js` | Câu chữ cho mọi mã ở mục 7 và 8. Test so từng câu tiếng Việt với các bảng đó, nên sửa ở đây thì phải sửa cả bảng |
 | `rows.js` | Dựng dòng xem trước, dò trùng, gợi ý chuyển khoản, đổi thành dữ liệu gửi đi |
 | `learn.js` | Nhớ danh mục theo người nhận, cách ghép cột, ví theo tài khoản (localStorage) |
@@ -414,7 +421,7 @@ Khác với ví dụ ở mục 6:
 
 **Khoá của tin dán:** `msg1|wallet:{uid}|{ngày}|{giờ}|{số tiền}|{số dư}|{mã băm của tin}`, thêm `#2`, `#3` cho tin giống hệt trong cùng lần dán. Khoá này chỉ nhận ra khi dán lại đúng tin đó. Tin không ghi ngày mà dán lại vào ngày khác thì không nhận ra.
 
-**Lô trên 5.000 khoản:** API nhận tối đa 5.000 khoản mỗi lần nên phải gọi nhiều lần. Một lần hỏng thì các khoản đã ghi được chuyển vào thùng rác, nên với người dùng vẫn là "đủ cả lô hoặc không có gì". Đóng trang giữa chừng thì phần đã ghi còn lại; nhập lại file đó sẽ chỉ ghi phần thiếu.
+**Ghi và hoàn tác:** mỗi việc là một lượt gọi nguyên tử, tới 100.000 khoản. `import` trả `ids` theo thứ tự item; hoàn tác là `bulk` với `action: 'delete'` và `skip_missing: true`, nên khoản người dùng đã tự xoá không cản trở. Chỉ file trên 100.000 dòng mới chia nhiều lượt; khi đó một lượt hỏng thì các khoản đã ghi được chuyển vào thùng rác. Khoản được gộp thành chuyển khoản với ví khác được sửa bằng lượt gọi riêng trước khi ghi lô, và được trả lại nếu lô hỏng. Mất câu trả lời của máy chủ thì tìm lại khoản vừa ghi theo khoá và thời điểm rồi gỡ.
 
 ## 12. Cần file thật mới tin được
 

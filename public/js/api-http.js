@@ -1,6 +1,7 @@
 // Adapter HTTP: gọi server cục bộ theo docs/API.md.
 import { ApiError } from './errors.js';
 import { known, t } from './i18n.js';
+import { fieldText, reasonText } from './reasons.js';
 
 const FALLBACK = {
   VALIDATION: 'Dữ liệu chưa hợp lệ. Kiểm tra lại các ô đã nhập.',
@@ -28,12 +29,13 @@ async function request(method, path, { body, signal, timeout = 15000, as = 'json
     if (!res.ok) {
       const err = (await res.json().catch(() => null))?.error;
       const code = err?.code || 'INTERNAL';
+      const { reason, detail } = err ?? {};
       const fields = err?.fields
-        ? Object.fromEntries(Object.entries(err.fields).map(([k, v]) => [k, localized(v, 'Giá trị chưa hợp lệ.')]))
+        ? Object.fromEntries(Object.entries(err.fields).map(([k, v]) => [k, fieldText(reason) ?? localized(v, 'Giá trị chưa hợp lệ.')]))
         : null;
       throw new ApiError(
-        res.status === 413 ? t('Dữ liệu gửi lên quá lớn.') : localized(err?.message, FALLBACK[code] || 'Ứng dụng gặp lỗi. Hãy thử lại.'),
-        { status: res.status, code, fields },
+        res.status === 413 ? t('Dữ liệu gửi lên quá lớn.') : reasonText(reason, detail) ?? localized(err?.message, FALLBACK[code] || 'Ứng dụng gặp lỗi. Hãy thử lại.'),
+        { status: res.status, code, fields, reason, detail },
       );
     }
     if (as === 'blob') return await res.blob();
@@ -81,7 +83,7 @@ export const httpApi = {
   createTransaction: (body) => request('POST', '/transactions', { body }),
   updateTransaction: (id, body) => request('PUT', `/transactions/${id}`, { body }),
   deleteTransaction: (id) => request('DELETE', `/transactions/${id}`),
-  bulkTransactions: (body) => request('POST', '/transactions/bulk', { body }),
+  bulkTransactions: (body) => request('POST', '/transactions/bulk', { body, timeout: LONG }),
   pendingTransactions: (signal) => request('GET', '/transactions/pending', { signal }),
   confirmTransaction: (id, body) => request('POST', `/transactions/${id}/confirm`, { body }),
 

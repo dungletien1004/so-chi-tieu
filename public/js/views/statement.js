@@ -50,10 +50,15 @@ function reset() {
 const restart = () => { reset(); paint(); };
 
 /* ---------- Đọc file ---------- */
+/** Sửa thẳng thanh đang hiện, không vẽ lại cả bước. */
+function showProgress(part) {
+  const bar = document.getElementById('bank-progress');
+  if (bar) bar.value = part;
+}
 /** Chạy một việc đọc; huỷ hoặc bị việc mới hơn thay thì trả null. */
 async function read(options, { quiet = false } = {}) {
   s.job?.cancel();
-  const job = (s.job = readStatement(s.file.bytes, { ...options, today: today() }));
+  const job = (s.job = readStatement(s.file.bytes, { ...options, today: today() }, showProgress));
   const mine = s;
   if (!quiet) goto('reading');
   try {
@@ -123,6 +128,7 @@ async function accept(result) {
   if (!result.transactions.length) { goto('empty'); return; }
   await compare();
 }
+const breath = () => new Promise((ok) => setTimeout(ok));
 /** So với sổ rồi dựng các dòng xem trước. */
 async function compare({ keep = false, move = true } = {}) {
   const run = (s.run = {});
@@ -138,9 +144,13 @@ async function compare({ keep = false, move = true } = {}) {
     const categories = allCategories();
     const unsure = ['expense', 'income'].map((type) => otherCategory(type)?.id).filter(Boolean);
     const guess = createGuess({ learned: s.memory.learned(), categories, past, unsure });
+    await breath(); // dựng dòng rồi vẽ: hai việc nặng, đừng dồn vào một nhịp
+    if (s.run !== run) return;
     const rows = buildRows(txs, { wallet: s.walletId, existing, deleted, undone: s.undone, book, guess });
     // Dán tin: đổi ngày hoặc chiều tiền thì so lại, nhưng giữ những gì người dùng đã chọn cho các dòng khác.
     if (keep) for (const [i, old] of s.rows.entries()) if (old.type === rows[i].type && ['user', 'group'].includes(old.how)) Object.assign(rows[i], { choice: old.choice, how: old.how });
+    await breath();
+    if (s.run !== run) return;
     Object.assign(s, { rows, wallets, bookKnown: book !== null, step: 'review', problem: '' });
     paint({ move });
   } catch (e) {
@@ -335,10 +345,9 @@ const start = () => {
 
 const reading = () => {
   const wait = h('p', { class: 'hint' }, t('Đang đọc…'));
-  // Thư viện không báo phần trăm nên không vẽ con số giả; chỉ nói rõ khi việc này lâu hơn bình thường.
   setTimeout(() => { if (wait.isConnected) wait.textContent = t('File lớn nên cần thêm vài giây. Bạn vẫn dùng được các màn hình khác.'); }, 2500);
   return h('section', { class: 'card stack bank-wait' }, title(s.source === 'text' ? t('Đang so với sổ của bạn') : t('Đang đọc {name}', { name: s.file?.name ?? '' })),
-    h('progress', { 'aria-label': t('Đang đọc…') }), h('div', { role: 'status' }, wait), crumbs(button(t('Huỷ'), restart, '', { id: 'bank-cancel' })));
+    h('progress', { id: 'bank-progress', 'aria-label': t('Đang đọc…') }), h('div', { role: 'status' }, wait), crumbs(button(t('Huỷ'), restart, '', { id: 'bank-cancel' })));
 };
 
 const errorStep = () => {
@@ -442,7 +451,7 @@ async function reread(mapping) {
 
 const saving = () => {
   const p = s.progress;
-  return h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), h('progress', p?.all ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
+  return h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), h('progress', p?.n ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
     h('p', { class: 'hint', role: 'status' }, p?.all > 5000 ? t('{n} trên {all} khoản. Đừng đóng trang này.', { n: num(p.n), all: num(p.all) }) : t('Chờ một chút…')));
 };
 

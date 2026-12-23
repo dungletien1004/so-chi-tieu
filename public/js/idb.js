@@ -1,11 +1,13 @@
 // Bọc IndexedDB thành vài thao tác nhỏ. Mỗi tx là một transaction nguyên tử.
 import { ApiError } from './errors.js';
 import { t } from './i18n.js';
-import { addImportKey, readBackup, upgradeFromV1 } from './migrate.js';
+import { addImportKey, packKeys, readBackup, upgradeFromV1 } from './migrate.js';
 
-const VERSION = 4;
-const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'import_keys', 'meta', 'old'];
+const VERSION = 5;
+const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'key_packs', 'meta', 'old'];
 const BLOCKED_MS = 4000;
+const SILENT_MS = 8000; // không có phản hồi nào trong ngần này thì báo lỗi thay vì chờ mãi
+const NUDGE_MS = 150;
 const wrap = (req) => new Promise((ok, bad) => { req.onsuccess = () => ok(req.result); req.onerror = () => bad(req.error); });
 const failure = (message) => new ApiError(message, { status: 500, code: 'INTERNAL' });
 
@@ -17,6 +19,12 @@ function operations(tr) {
     get: (n, key) => wrap(st(n).get(key)),
     add: (n, value) => wrap(st(n).add(value)),
     put: (n, value) => wrap(st(n).put(value)),
+    /** Ghi nhiều bản ghi, chỉ chờ lệnh cuối. Lệnh nào hỏng thì trình duyệt tự huỷ transaction. */
+    putMany: (n, rows) => {
+      let last;
+      for (const x of rows) last = st(n).put(x);
+      return last ? wrap(last) : Promise.resolve();
+    },
     del: (n, key) => wrap(st(n).delete(key)),
     clear: (n) => wrap(st(n).clear()),
   };
@@ -35,48 +43,75 @@ function createStores(db, tr, from) {
     db.createObjectStore('recurring', auto);
     db.createObjectStore('old', { keyPath: 'version' }); // bản sao trước khi nâng cấp
   }
-  if (from < 3) db.createObjectStore('import_keys', { keyPath: 'key' });
+  if (from < 5) db.createObjectStore('key_packs', auto);
   // Bản 4: mọi lần đọc đi qua cache.js nên chỉ mục chỉ còn làm chậm việc ghi. Đổi số phiên bản cũng để mã cũ, vốn không
   // cập nhật meta 'rev', không mở được sổ này nữa: nó ghi mà tab khác không biết thì bộ đệm sẽ lệch.
   const st = tr.objectStore('transactions');
   for (const name of [...st.indexNames]) st.deleteIndex(name);
 }
 
-function open(name, onprogress) {
-  return new Promise((ok, bad) => {
-    const req = indexedDB.open(name, VERSION);
-    let upgrading = false;
-    let cause = null;
-    let blocked = null;
-    req.onupgradeneeded = (e) => {
-      clearTimeout(blocked);
-      const tr = req.transaction;
-      upgrading = e.oldVersion > 0;
-      createStores(req.result, tr, e.oldVersion);
-      if (!upgrading) return;
-      // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản cũ.
-      const upgrade = { 1: upgradeFromV1, 2: addImportKey }[e.oldVersion];
-      upgrade?.(operations(tr), { onprogress }).catch((err) => {
-        cause = err;
-        try { tr.abort(); } catch { /* đã tự huỷ */ }
-      });
-    };
-    req.onsuccess = () => {
-      clearTimeout(blocked);
-      // Tab khác cần nâng cấp DB: nhường chỗ thay vì chặn nó.
-      req.result.onversionchange = () => req.result.close();
-      ok(req.result);
-    };
-    req.onerror = () => {
-      clearTimeout(blocked);
-      bad(upgrading ? upgradeFailure(name, cause || req.error) : req.error);
-    };
-    // Tab chạy bản cũ tự nhường chỗ khi rảnh; chỉ báo khi nó giữ quá lâu.
-    req.onblocked = () => {
-      blocked = setTimeout(() => bad(failure(t('Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.'))), BLOCKED_MS);
-    };
-  });
+/*
+ * Người dùng rời trang lúc sổ đang mở lần đầu: trình duyệt cất trang đó vào bộ nhớ quay lại (bfcache) và đóng băng nó, nên bước tạo sổ
+ * không bao giờ chạy xong, và mọi lần mở sau xếp hàng chờ nó mà không có sự kiện nào báo, kể cả sau khi tải lại.
+ * Yêu cầu mở đã gửi thì không huỷ được, nên trang đang chờ phải tự gỡ: nudge() gửi một tin, và trình duyệt bỏ hẳn trang bị cất khi có tin tới
+ * cho nó. Trình duyệt nào không làm vậy thì còn SILENT_MS: hết hạn thì báo lỗi kèm nút thử lại, không chờ mãi.
+ */
+let line = null;
+function listen() {
+  if (line || !('BroadcastChannel' in globalThis)) return;
+  line = new BroadcastChannel('sochitieu-open');
+  line.addEventListener('message', () => {}); // phải có người nghe thì trang bị cất mới bị bỏ khi có tin
 }
+const nudge = () => line?.postMessage('waiting');
+
+const open = (name, onprogress) => new Promise((resolve, reject) => {
+  listen();
+  const req = indexedDB.open(name, VERSION);
+  let settled = false;
+  const waits = [setTimeout(nudge, NUDGE_MS), setTimeout(() => bad(failure(t('Trình duyệt chưa mở được sổ. Dữ liệu của bạn không bị ảnh hưởng. Hãy thử lại; nếu vẫn vậy, đóng các tab Sổ Chi Tiêu khác.'))), SILENT_MS)];
+  const heard = () => waits.forEach(clearTimeout);
+  const bad = (e) => { settled = true; heard(); reject(e); };
+  const ok = (db) => {
+    heard();
+    if (settled) { db.close(); return; } // đã báo lỗi rồi mới mở được: nhả ra, lần thử lại sẽ mở kết nối riêng
+    settled = true;
+    resolve(db);
+  };
+  let upgrading = false;
+  let cause = null;
+  let blocked = null;
+  req.onupgradeneeded = (e) => {
+    heard(); // từ đây có tiến độ, và lỗi thì có onerror
+    clearTimeout(blocked);
+    const tr = req.transaction;
+    upgrading = e.oldVersion > 0;
+    createStores(req.result, tr, e.oldVersion);
+    if (!upgrading) return;
+    // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản cũ.
+    const upgrade = { 1: upgradeFromV1, 2: addImportKey, 3: packKeys, 4: packKeys }[e.oldVersion];
+    upgrade(operations(tr), { onprogress }).then(() => {
+      if (e.oldVersion >= 3) req.result.deleteObjectStore('import_keys'); // đã chuyển sang key_packs
+    }).catch((err) => {
+      cause = err;
+      try { tr.abort(); } catch { /* đã tự huỷ */ }
+    });
+  };
+  req.onsuccess = () => {
+    clearTimeout(blocked);
+    // Tab khác cần nâng cấp DB: nhường chỗ thay vì chặn nó.
+    req.result.onversionchange = () => req.result.close();
+    ok(req.result);
+  };
+  req.onerror = () => {
+    clearTimeout(blocked);
+    bad(upgrading ? upgradeFailure(name, cause || req.error) : req.error);
+  };
+  // Tab chạy bản cũ tự nhường chỗ khi rảnh; chỉ báo khi nó giữ quá lâu.
+  req.onblocked = () => {
+    heard();
+    blocked = setTimeout(() => bad(failure(t('Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.'))), BLOCKED_MS);
+  };
+});
 
 /** Lỗi kèm `rescue()`: đọc sổ bản cũ thành file sao lưu, để người dùng có đường lấy dữ liệu ra. */
 function upgradeFailure(name, cause) {
@@ -105,6 +140,10 @@ function friendly(e) {
 export function openStore(name = 'sochitieu', { onprogress } = {}) {
   let db = null;
   const conn = () => (db ||= open(name, onprogress).catch((e) => { db = null; throw e; }));
+  // Trang bị cất đi hay đóng băng thì nhả kết nối, để tab khác nâng cấp hay xoá sổ được. Quay lại thì lần dùng kế tiếp tự mở.
+  const release = () => { const old = db; db = null; old?.then((x) => x.close(), () => {}); };
+  globalThis.addEventListener?.('pagehide', release);
+  globalThis.document?.addEventListener('freeze', release);
   return {
     /** fn chỉ được await các thao tác của `ops`, nếu không IndexedDB sẽ tự đóng transaction. */
     async tx(mode, fn) {
@@ -117,11 +156,12 @@ export function openStore(name = 'sochitieu', { onprogress } = {}) {
           db = null; // kết nối đã bị đóng: mở lại một lần
           tr = (await conn()).transaction(STORES, mode);
         }
+        const slow = setTimeout(nudge, 1500); // có thể một trang bị cất đang giữ transaction dở
         const done = new Promise((ok, bad) => {
           tr.oncomplete = () => ok();
           tr.onabort = () => bad(tr.error || new DOMException('aborted', 'AbortError'));
         });
-        done.catch(() => {});
+        done.catch(() => {}).finally(() => clearTimeout(slow));
         let out;
         try {
           out = await fn(operations(tr));

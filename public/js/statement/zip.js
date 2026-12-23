@@ -46,8 +46,10 @@ export function openZip(bytes) {
   return {
     has: (name) => entries.has(name.toLowerCase()),
     names: () => [...entries.keys()],
+    /** Kích thước sau giải nén theo mục lục; 0 khi không có mục đó. */
+    size: (name) => entries.get(name.toLowerCase())?.size ?? 0,
     /** Giải nén một mục thành Uint8Array; null khi không có mục đó. */
-    async read(name) {
+    async read(name, tick) {
       const e = entries.get(name.toLowerCase());
       if (!e) return null;
       if (e.flags & 1) throw new StatementError('PASSWORD_PROTECTED');
@@ -58,7 +60,7 @@ export function openZip(bytes) {
       const packed = bytes.subarray(from, from + e.packed);
       let out;
       if (e.method === 0) out = packed;
-      else if (e.method === 8) out = await inflate(packed, e.size);
+      else if (e.method === 8) out = await inflate(packed, e.size, tick);
       else throw corrupt('zip-method');
       if (out.length !== e.size) throw corrupt('zip-size');
       if (crc32(out) !== e.crc) throw corrupt('zip-crc');
@@ -74,7 +76,7 @@ const CHUNK = 16 * 1024;
  * Đưa dữ liệu vào từng khúc nhỏ và dừng ngay khi vượt kích thước đã khai. Khúc nhỏ là cần thiết:
  * trình duyệt giải nén trọn một khúc trước khi ta kịp đọc, nên một khúc lớn có thể nở thành hàng GB.
  */
-async function inflate(packed, size) {
+async function inflate(packed, size, tick) {
   let stream;
   try { stream = new DecompressionStream('deflate-raw'); } catch (err) { throw new StatementError('NO_DEFLATE_RAW', {}, err); }
   const out = new Uint8Array(size);
@@ -97,12 +99,14 @@ async function inflate(packed, size) {
       if (at + value.length > size) throw corrupt('zip-size');
       out.set(value, at);
       at += value.length;
+      const wait = tick?.(at / size);
+      if (wait) await wait;
     }
   } catch (err) {
     stopped = true;
     reader.cancel().catch(() => {});
     writer.abort().catch(() => {});
-    throw err instanceof StatementError ? err : corrupt('zip-deflate', err);
+    throw err instanceof StatementError || err?.name === 'AbortError' ? err : corrupt('zip-deflate', err);
   }
   return at === size ? out : out.subarray(0, at);
 }

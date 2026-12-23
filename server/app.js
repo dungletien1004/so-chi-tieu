@@ -13,13 +13,14 @@ import { reportRoutes } from './routes/reports.js';
 import { dataRoutes } from './routes/data.js';
 
 export const MAX_BODY = 2 * 1024 * 1024;
-// Sao lưu và CSV của nhiều năm dữ liệu lớn hơn 2 MB nhiều, một lô 5000 dòng sao kê cũng vậy, nên các endpoint này có giới hạn riêng.
+// CSV của nhiều năm dữ liệu lớn hơn 2 MB nhiều nên có giới hạn riêng.
 export const MAX_BULK_BODY = 32 * 1024 * 1024;
 // 100.000 giao dịch có khoá sao kê đã là ~45 MB. Bản sao lưu do chính ứng dụng xuất ra mà không phục hồi được thì coi như mất dữ liệu.
+// Một lô sao kê 100.000 dòng có mô tả dài cũng tới cỡ đó, và phải đi trong một yêu cầu thì mới nguyên tử.
 export const MAX_RESTORE_BODY = 128 * 1024 * 1024;
 const BODY_LIMITS = new Map([
-  ['/api/restore', MAX_RESTORE_BODY],
-  ...['/api/import', '/api/transactions/import', '/api/transactions/import/check'].map((path) => [path, MAX_BULK_BODY]),
+  ...['/api/restore', '/api/transactions/import', '/api/transactions/import/check'].map((path) => [path, MAX_RESTORE_BODY]),
+  ['/api/import', MAX_BULK_BODY],
 ]);
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'public');

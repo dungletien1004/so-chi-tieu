@@ -299,7 +299,7 @@ describe('thao tác hàng loạt', () => {
       await bad('POST', path, { ids: [spend], action: 'set_category', category_id: NONE }, 'category_id');
       await bad('POST', path, { ids: [spend], action: 'set_wallet' }, 'wallet_id');
       await bad('POST', path, {}, 'ids', 'action');
-      for (const ids of [[], ['1'], [0], 5, Array(1001).fill(spend)]) await bad('POST', path, { ids, action: 'delete' }, 'ids');
+      for (const ids of [[], ['1'], [0], 5, Array(100_001).fill(spend)]) await bad('POST', path, { ids, action: 'delete' }, 'ids');
     });
   });
 
@@ -495,7 +495,7 @@ describe('định kỳ', () => {
 
   it('resume_from sai dạng hoặc gửi khi không phải đang bật lại', async () => {
     const extra = { active: true, resume_from: '2024-03-01' };
-    await bad('POST', '/api/recurring', ruleBody(extra), 'resume_from');
+    await bad('POST', '/api/recurring', ruleBody({ ...extra, active: false }), 'resume_from');
     await addRule();
     await bad('PUT', '/api/recurring/1', ruleBody({ ...extra, active: false }), 'resume_from');
     await ok('PUT', '/api/recurring/1', ruleBody({ active: false }));
@@ -524,6 +524,15 @@ describe('định kỳ', () => {
     assert.equal((await dates(2)).length, 3);
     await run('2024-12-31');
     assert.deepEqual((await dates(2)).slice(3), ['2024-04-01', '2024-04-08', '2024-04-15']); // kỳ bỏ qua không tốn max_count
+  });
+
+  it('tạo kèm resume_from: bỏ qua kỳ cũ ngay', async () => {
+    const rule = await addRule({ max_count: 2, resume_from: '2024-03-01' });
+    assert.deepEqual([rule.last_generated, rule.generated_count, rule.next_date, 'resume_from' in rule], ['2024-02-29', 0, '2024-03-31', false]);
+    assert.equal((await addRule({ resume_from: '2024-01-31' })).last_generated, null);
+    await bad('POST', '/api/recurring', ruleBody({ resume_from: 'x' }), 'resume_from');
+    await run('2024-12-31');
+    assert.deepEqual((await snapshot()).transactions.filter((t) => t.recurring_id === 1).map((t) => t.date), ['2024-03-31', '2024-04-30']);
   });
 
   it('đổi start_date khi chưa sinh kỳ nào thì xoá dấu bỏ qua cũ, trừ khi có resume_from', async () => {

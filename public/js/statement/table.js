@@ -59,9 +59,9 @@ const MAX_SKIPPED = 5000;
 
 /**
  * `map`: { headerRows: [dòng của lưới], start: chỉ số dòng dữ liệu đầu, columns, dateOrder }.
- * Trả records (tiền theo xu), skipped, số dư đầu/cuối, dòng tổng và các dấu hiệu đáng ngờ.
+ * Trả records (tiền theo xu), skipped, số dư đầu/cuối, dòng tổng và các dấu hiệu đáng ngờ. `tick`: xem progress.js.
  */
-export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
+export async function readTable(sheet, map, { date1904 = false, wide = false, tick } = {}) {
   const { columns: col, headerRows, start, dateOrder = 'dmy' } = map;
   const spans = headerSpans(sheet, headerRows);
   const get = (row, role) => {
@@ -110,6 +110,7 @@ export function readTable(sheet, map, { date1904 = false, wide = false } = {}) {
   let last = null, ended = false, pendingEnd = false, lastRow = null;
 
   for (let i = start; i < sheet.rows.length; i++) {
+    if (tick && i % 1000 === 0) { const wait = tick(i / sheet.rows.length); if (wait) await wait; }
     const row = sheet.rows[i];
     let dateCell = get(row, 'date'), serial = false;
     if (isBlank(dateCell) && mergedDates.has(row.r)) dateCell = mergedDates.get(row.r);

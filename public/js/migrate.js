@@ -11,7 +11,7 @@ function byCodePoint({ key: a }, { key: b }) {
 }
 
 /** Nội dung file sao lưu. `schema`: phiên bản kho đang đọc, thấp hơn hiện tại khi cứu dữ liệu từ sổ chưa nâng cấp được. */
-export async function readBackup(db, { schema = 3, now = new Date().toISOString() } = {}) {
+export async function readBackup(db, { schema = 5, now = new Date().toISOString() } = {}) {
   if (schema === 1) {
     return {
       version: 1, exported_at: now,
@@ -48,7 +48,7 @@ async function rewrite(db, list, change, onprogress) {
   const SIZE = 1000;
   for (let i = 0; i < list.length; i += SIZE) {
     onprogress?.(i, list.length);
-    await Promise.all(list.slice(i, i + SIZE).map((x) => db.put('transactions', makeRecord('transactions', change(x)))));
+    await db.putMany('transactions', list.slice(i, i + SIZE).map((x) => makeRecord('transactions', change(x))));
   }
   onprogress?.(list.length, list.length);
 }
@@ -58,6 +58,14 @@ export async function addImportKey(db, { onprogress } = {}) {
   const before = await db.all('transactions');
   await rewrite(db, before, (x) => x, onprogress);
   assertUnchanged('transactions', before, await db.all('transactions'));
+}
+
+/** Từ bản 3, 4: mỗi khoá sao kê một bản ghi, gom lại thành gói (xem cache.js). Nơi gọi xoá kho cũ sau khi hàm này xong. */
+export async function packKeys(db) {
+  const SIZE = 5000;
+  const before = await db.all('import_keys');
+  for (let i = 0; i < before.length; i += SIZE) await db.add('key_packs', { keys: before.slice(i, i + SIZE) });
+  assertUnchanged('import_keys', before, (await db.all('key_packs')).flatMap((x) => x.keys));
 }
 
 function assertUnchanged(name, before, after) {

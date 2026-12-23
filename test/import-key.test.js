@@ -12,6 +12,8 @@ afterEach(() => api.stop());
 
 const FOOD = 1;
 const item = (import_key, extra) => ({ date: '2024-05-01', type: 'expense', amount: 100, category_id: FOOD, import_key, ...extra });
+/** `ids` phải ứng đúng số khoản vừa tạo; mã cụ thể được kiểm ở test riêng. */
+const counts = ({ imported, skipped, ids }) => { assert.equal(ids.length, imported); return { imported, skipped }; };
 const send = (...items) => ok('POST', '/api/transactions/import', { items });
 const existing = async (...keys) => (await ok('POST', '/api/transactions/import/check', { keys })).existing;
 const bad = (method, path, body, ...fields) => expectError(api.call(method, path, body), 400, 'VALIDATION', ...fields);
@@ -22,8 +24,8 @@ const snapshot = async () => {
 };
 
 it('kỳ sao kê chồng nhau: chỉ nhập phần mới, trùng trong lô chỉ lấy dòng đầu', async () => {
-  assert.deepEqual(await send(item('a'), item('b'), item(' a ', { amount: 999 }), item('a#2')), { imported: 3, skipped: 1 });
-  assert.deepEqual(await send(item('b'), item('c', { note: ' mới ', pending: true })), { imported: 1, skipped: 1 });
+  assert.deepEqual(counts(await send(item('a'), item('b'), item(' a ', { amount: 999 }), item('a#2'))), { imported: 3, skipped: 1 });
+  assert.deepEqual(counts(await send(item('b'), item('c', { note: ' mới ', pending: true }))), { imported: 1, skipped: 1 });
   const { items } = await ok('GET', '/api/transactions');
   assert.deepEqual(items.map((t) => [t.import_key, t.amount, t.pending, t.wallet_id]),
     [['c', 100, false, 1], ['a#2', 100, false, 1], ['b', 100, false, 1], ['a', 100, false, 1]]);
@@ -37,7 +39,7 @@ it('đã xoá, kể cả xoá hẳn hay xoá theo ví, thì nhập lại không 
   const { items } = await ok('GET', '/api/trash');
   await ok('DELETE', `/api/trash/${items.find((t) => t.import_key === 'han').id}`, undefined, 204);
   await ok('DELETE', '/api/wallets/2', undefined, 204);
-  assert.deepEqual(await send(item('mem'), item('han'), item('vi')), { imported: 0, skipped: 3 });
+  assert.deepEqual(counts(await send(item('mem'), item('han'), item('vi'))), { imported: 0, skipped: 3 });
   assert.equal(await total(), 0);
   await ok('DELETE', '/api/trash', undefined, 204);
   assert.deepEqual(await existing('mem', 'han', 'vi'), ['mem', 'han', 'vi']);
@@ -54,11 +56,11 @@ it('force: nhập lại khoản đã xoá, vẫn bỏ qua khoản đang có và 
   assert.deepEqual(await check('han', 'moi', 'song', ' mem '), { existing: ['han', 'song', ' mem '], deleted: ['han', ' mem '] });
 
   const all = ['song', 'mem', 'han', 'han', 'moi'].map((key) => item(key, { wallet_id: 2 }));
-  assert.deepEqual(await ok('POST', '/api/transactions/import', { items: all.slice(0, 4), force: false }), { imported: 0, skipped: 4 });
-  assert.deepEqual(await force(...all), { imported: 3, skipped: 2 });
+  assert.deepEqual(counts(await ok('POST', '/api/transactions/import', { items: all.slice(0, 4), force: false })), { imported: 0, skipped: 4 });
+  assert.deepEqual(counts(await force(...all)), { imported: 3, skipped: 2 });
   assert.deepEqual((await ok('GET', '/api/transactions?wallet_id=2')).items.map((t) => t.import_key), ['moi', 'han', 'mem']);
   assert.deepEqual((await check('han', 'song', 'mem', 'moi')).deleted, []);
-  assert.deepEqual(await force(...all), { imported: 0, skipped: 5 });
+  assert.deepEqual(counts(await force(...all)), { imported: 0, skipped: 5 });
 
   for (const value of ['true', null, 2]) {
     await bad('POST', '/api/transactions/import', { items: [item('x')], force: value }, 'force');
@@ -98,7 +100,7 @@ it('force: khoản đang chờ xác nhận vẫn tính là đang có', async () 
   const [{ id }] = await ok('GET', '/api/transactions/pending');
   await ok('PUT', `/api/transactions/${id}`, { date: '2024-01-01', type: 'expense', amount: 1, category_id: FOOD, import_key: 'cho' });
   assert.deepEqual(await ok('POST', '/api/transactions/import/check', { keys: ['cho'] }), { existing: ['cho'], deleted: [] });
-  assert.deepEqual(await ok('POST', '/api/transactions/import', { items: [item('cho')], force: true }), { imported: 0, skipped: 1 });
+  assert.deepEqual(counts(await ok('POST', '/api/transactions/import', { items: [item('cho')], force: true })), { imported: 0, skipped: 1 });
 });
 
 it('một item sai thì không ghi gì, kể cả khoá', async () => {
@@ -108,20 +110,56 @@ it('một item sai thì không ghi gì, kể cả khoá', async () => {
     'items[6].import_key', 'items[7].category_id', 'items[7].to_wallet_id');
   // Item sẽ bị bỏ qua vì trùng khoá vẫn phải hợp lệ.
   await bad('POST', path, { items: [item('a'), item('a', { category_id: 999 })] }, 'items[1].category_id');
-  for (const items of [undefined, [], 'x', Array(5001).fill(item('a'))]) await bad('POST', path, { items }, 'items');
+  for (const items of [undefined, [], 'x', Array(100_001).fill(item('a'))]) await bad('POST', path, { items }, 'items');
   const { body } = await api.call('POST', path, { items: Array(30).fill({}) });
   assert.equal(Object.keys(body.error.fields).length, 20);
   assert.equal(await total(), 0);
   assert.deepEqual(await existing('a'), []);
 });
 
+it('trả mã các giao dịch vừa tạo, theo thứ tự item', async () => {
+  const { ids } = await send(item('a'), item('b'), item('a'), item('c'));
+  const byId = new Map((await ok('GET', '/api/transactions')).items.map((t) => [t.id, t.import_key]));
+  assert.deepEqual(ids.map((id) => byId.get(id)), ['a', 'b', 'c']);
+  assert.deepEqual((await send(item('a'), item('d'))).ids.length, 1);
+  assert.deepEqual((await send(item('a'))).ids, []);
+});
+
+it('bulk skip_missing: bỏ qua mã không còn, để hoàn tác một lô mà vài khoản đã bị xoá tay', async () => {
+  const { ids } = await send(item('a'), item('b'), item('c'));
+  await ok('DELETE', `/api/transactions/${ids[0]}`, undefined, 204);
+  await ok('DELETE', `/api/transactions/${ids[1]}`, undefined, 204);
+  await ok('DELETE', `/api/trash/${ids[1]}`, undefined, 204);
+  const undo = (extra) => ({ ids, action: 'delete', ...extra });
+  await bad('POST', '/api/transactions/bulk', undo(), 'ids');
+  await bad('POST', '/api/transactions/bulk', undo({ skip_missing: false }), 'ids');
+  for (const value of ['x', null]) await bad('POST', '/api/transactions/bulk', undo({ skip_missing: value }), 'skip_missing');
+  assert.deepEqual(await ok('POST', '/api/transactions/bulk', undo({ skip_missing: true })), { affected: 1 });
+  assert.deepEqual(await ok('POST', '/api/transactions/bulk', undo({ skip_missing: 1 })), { affected: 0 });
+  assert.equal((await ok('GET', '/api/trash')).total, 2);
+});
+
+it('bulk restore: nhiều khoản một lượt, khoá đang gắn với khoản còn sống thì 409 và không đổi gì', async () => {
+  const { ids } = await send(item('a'), item('b'));
+  const restore = (list) => ({ ids: list, action: 'restore' });
+  await bad('POST', '/api/transactions/bulk', restore(ids), 'ids');
+  await ok('POST', '/api/transactions/bulk', { ids, action: 'delete' });
+  await ok('POST', '/api/transactions/import', { items: [item('b')], force: true });
+  const before = await snapshot();
+  const error = await expectError(api.call('POST', '/api/transactions/bulk', restore(ids)), 409, 'CONFLICT');
+  assert.deepEqual([error.reason, error.detail], ['IMPORT_KEY_ALIVE', { count: 1 }]);
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(await ok('POST', '/api/transactions/bulk', restore([ids[0]])), { affected: 1 });
+  assert.equal(await total(), 2);
+});
+
 it('check: khoá sai dạng; lô 5000 dòng lớn hơn 2 MB vẫn nhập được', async () => {
-  for (const keys of [undefined, [], 'a', [''], [' '], [5], [null], ['x'.repeat(301)], Array(5001).fill('a')]) {
+  for (const keys of [undefined, [], 'a', [''], [' '], [5], [null], ['x'.repeat(301)], Array(100_001).fill('a')]) {
     await bad('POST', '/api/transactions/import/check', { keys }, 'keys');
   }
   const items = Array.from({ length: 5000 }, (_, i) => item(`${'k'.repeat(290)}${i}`, { note: 'ghi chú '.repeat(30) }));
   assert.ok(JSON.stringify({ items }).length > 2 * 1024 * 1024);
-  assert.deepEqual(await send(...items), { imported: 5000, skipped: 0 });
+  assert.deepEqual(counts(await send(...items)), { imported: 5000, skipped: 0 });
   assert.equal((await existing(...items.map((x) => x.import_key))).length, 5000);
 });
 

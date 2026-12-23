@@ -344,7 +344,7 @@ export function formDialog({ title, cls = 'small', fields, body = Object.values(
       } catch (x) {
         ctl.lock(false);
         if (x.name !== 'ApiError') console.error(x);
-        if (ctl.open) showErrors(fields, err, x.code === 'CONFLICT' && fields.name ? { name: x.message } : x.fields, x.message); else toast(errorText(x), 'bad');
+        if (ctl.open) showErrors(fields, err, x.reason === 'NAME_TAKEN' && fields.name ? { name: x.message } : x.fields, x.message); else toast(errorText(x), 'bad');
       }
     } }, body, err, more?.(() => ctl), h('div', { class: 'actions sticky' }, save)),
   });

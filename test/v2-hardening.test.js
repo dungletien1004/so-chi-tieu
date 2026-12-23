@@ -20,6 +20,7 @@ afterEach(() => api.stop());
 const HALF = '\ud83c'; // nửa đầu của một emoji, còn lại khi chuỗi bị cắt theo độ dài
 const OTHER_HALF = '\ud83d';
 const HEAD = 'date,type,category,amount,note,wallet,to_wallet\n';
+const counts = ({ imported, skipped }) => ({ imported, skipped });
 const snapshot = async () => {
   const { exported_at, ...rest } = await ok('GET', '/api/backup');
   return rest;
@@ -28,9 +29,9 @@ const snapshot = async () => {
 it('khoá sao kê có emoji bị cắt đôi: không nhập trùng khi force, không báo nhầm là đã xoá', async () => {
   const key = `sk1|${'a'.repeat(20)}${HALF}`;
   const items = [{ date: '2024-01-01', type: 'expense', amount: 5, category_id: 1, import_key: key }];
-  assert.deepEqual(await ok('POST', '/api/transactions/import', { items }), { imported: 1, skipped: 0 });
+  assert.deepEqual(counts(await ok('POST', '/api/transactions/import', { items })), { imported: 1, skipped: 0 });
   assert.deepEqual(await ok('POST', '/api/transactions/import/check', { keys: [key] }), { existing: [key], deleted: [] });
-  assert.deepEqual(await ok('POST', '/api/transactions/import', { items, force: true }), { imported: 0, skipped: 1 });
+  assert.deepEqual(counts(await ok('POST', '/api/transactions/import', { items, force: true })), { imported: 0, skipped: 1 });
 });
 
 it('CSV và file sao lưu có tên chứa nửa emoji: không 500', async () => {
