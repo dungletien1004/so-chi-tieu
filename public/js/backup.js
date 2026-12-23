@@ -1,5 +1,6 @@
 // Sao lưu: tạo file, chia sẻ hoặc tải xuống, nhớ lần gần nhất, đọc trước nội dung file khôi phục.
 import { api } from './api.js';
+import { looksLikeBackup } from './core.js';
 import { iso, isDate, today } from './format.js';
 import { t } from './i18n.js';
 import { readSetting, writeSetting } from './settings.js';
@@ -63,16 +64,19 @@ export function backupButtons({ cls = '', ondone } = {}) {
 }
 
 /* ---------- Đọc trước file khôi phục ---------- */
-/** null nếu không phải file sao lưu; `made`, `from`, `to` có thể là null. */
+/** Đọc được bản 1 và 2. null nếu không phải file sao lưu; `made`, `from`, `to` có thể là null. `transactions` không tính thùng rác và khoản chờ. */
 export function describeBackup(text) {
   let data;
   try { data = JSON.parse(text); } catch { return null; }
-  if (data?.version !== 1 || ![data.categories, data.transactions, data.budgets].every(Array.isArray)) return null;
-  const dates = data.transactions.map((x) => x?.date).filter(isDate).sort();
+  if (!looksLikeBackup(data)) return null;
+  const live = data.transactions.filter((x) => !x?.deleted_at && !x?.pending);
+  const dates = live.map((x) => x?.date).filter(isDate).sort();
   const made = new Date(data.exported_at);
   return {
     made: Number.isNaN(made.getTime()) ? null : made,
-    transactions: data.transactions.length, categories: data.categories.length, budgets: data.budgets.length,
+    transactions: live.length, categories: data.categories.length, budgets: data.budgets.length,
+    wallets: data.wallets?.length ?? 1, recurring: data.recurring?.length ?? 0,
+    trash: data.transactions.filter((x) => x?.deleted_at).length,
     from: dates[0] ?? null, to: dates.at(-1) ?? null,
   };
 }

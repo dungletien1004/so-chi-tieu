@@ -3,7 +3,7 @@ import { h, icon } from '../dom.js';
 import { isMonth, money, percent, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { go } from '../nav.js';
-import { categoriesOf, category, changed, loadCategories } from '../store.js';
+import { category, changed, loadCategories, pickable } from '../store.js';
 import { budgetState, busy, button, confirmDialog, emoji, emptyState, errorBox, field, iconButton, moneyInput, monthPicker, openDialog, progress, showErrors, toast } from '../ui.js';
 
 async function edit(c, current) {
@@ -48,7 +48,7 @@ export async function budgets(params, signal) {
   const month = isMonth(params.thang) ? params.thang : thisMonth();
   const [, list] = await Promise.all([loadCategories(signal), api.budgets(month, signal)]);
   const set = new Set(list.map((b) => b.category_id));
-  const free = categoriesOf('expense').filter((c) => !set.has(c.id));
+  const free = pickable('expense').filter((c) => !set.has(c.id));
   const total = list.reduce((a, b) => ({ limit: a.limit + b.monthly_limit, spent: a.spent + b.spent }), { limit: 0, spent: 0 });
   list.sort((a, b) => b.spent / b.monthly_limit - a.spent / a.monthly_limit);
 
