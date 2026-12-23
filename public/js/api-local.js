@@ -1,176 +1,463 @@
-// Adapter cục bộ: thực hiện hợp đồng docs/API.md ngay trong trình duyệt.
+// Adapter cục bộ: thực hiện hợp đồng docs/API.md ngay trong trình duyệt, cùng kết quả và cùng thứ tự kiểm tra với server/routes.
 // `store` là lớp lưu trữ có hàm tx(mode, fn) (IndexedDB khi chạy thật, bộ nhớ khi test).
 import * as core from './core.js';
 import { ApiError } from './errors.js';
-import { isMonth, thisMonth, today, addMonths, monthRange } from './format.js';
+import { addMonths, monthRange, today } from './format.js';
 import { t } from './i18n.js';
+import { nextDate, skipBefore, ungeneratedDates } from './schedule.js';
 import { settings } from './settings.js';
 
-const byTypeName = (a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'vi') : a.type < b.type ? -1 : 1);
+const TRASH_DAYS = 30;
+const MAX_PER_RUN = 1000;
+const MAX_UPCOMING = 500;
+const DATA = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'meta'];
+
 const mapById = (list) => new Map(list.map((x) => [x.id, x]));
+const nowIso = () => new Date().toISOString();
+const present = (rule) => ({ ...rule, next_date: nextDate(rule) });
+/** Dữ liệu vào đi qua JSON như khi gửi tới máy chủ: NaN thành null, khoá undefined biến mất. */
+const wire = (body) => (body === undefined ? undefined : JSON.parse(JSON.stringify(body)));
+const jsonBlob = (data) => new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
 
 export function createLocalApi(store) {
   const read = (fn) => store.tx('readonly', fn);
   const write = (fn) => store.tx('readwrite', fn);
 
   async function mustGet(db, name, id) {
-    const x = Number.isSafeInteger(id) ? await db.get(name, id) : undefined;
+    const key = /^\d{1,15}$/.test(id) ? Number(id) : undefined;
+    const x = key === undefined ? undefined : await db.get(name, key);
     if (!x) throw core.notFound();
     return x;
   }
-  async function uniqueName(db, { name, type }, exceptId) {
-    if ((await db.all('categories')).some((c) => c.name === name && c.type === type && c.id !== exceptId)) {
-      throw core.conflict(t('Đã có danh mục “{name}”. Hãy đặt tên khác.', { name }));
-    }
+  /** Giao dịch không nằm trong thùng rác, kể cả đang chờ xác nhận. */
+  async function mustGetActive(db, id) {
+    const x = await mustGet(db, 'transactions', id);
+    if (x.deleted_at !== null) throw core.notFound();
+    return x;
   }
+  async function mustGetTrashed(db, id) {
+    const x = await mustGet(db, 'transactions', id);
+    if (x.deleted_at === null) throw core.notFound();
+    return x;
+  }
+  async function insert(db, table, value) {
+    const record = core.makeRecord(table, value);
+    return { id: await db.add(table, record), ...record };
+  }
+  async function save(db, table, record, changes, now = nowIso()) {
+    const next = { ...record, ...changes, updated_at: now };
+    await db.put(table, next);
+    return next;
+  }
+  /** Cách tra danh mục và ví cho core.js. `walletId`: ví dùng khi không gửi wallet_id. */
+  async function linkRefs(db, walletId) {
+    const categories = mapById(await db.all('categories'));
+    const wallets = mapById(await db.all('wallets'));
+    return {
+      findCategory: (id) => categories.get(id),
+      hasWallet: (id) => wallets.has(id),
+      walletId: walletId ?? core.pickDefaultWallet([...wallets.values()])?.id,
+    };
+  }
+  const defaultWalletId = async (db) => core.pickDefaultWallet(await db.all('wallets')).id;
+  const withBalances = async (db, wallets) => core.withBalances(wallets, await db.all('transactions'));
+  const allWallets = async (db) => withBalances(db, (await db.all('wallets')).sort(core.bySortOrder));
+  const allCategories = async (db) => (await db.all('categories')).sort(core.byCategoryOrder);
+
+  function uniqueName(list, name, exceptId, message) {
+    if (list.some((x) => x.name === name && x.id !== exceptId)) throw core.conflict(message);
+  }
+  const uniqueWallet = async (db, name, exceptId) =>
+    uniqueName(await db.all('wallets'), name, exceptId, t('Đã có ví “{name}”. Hãy đặt tên khác.', { name }));
+  const uniqueCategory = async (db, name, type, exceptId) =>
+    uniqueName((await db.all('categories')).filter((c) => c.type === type), name, exceptId, t('Đã có danh mục “{name}”. Hãy đặt tên khác.', { name }));
+  async function assertAnotherActive(db, id, message) {
+    if (!(await db.all('wallets')).some((w) => !w.archived && w.id !== id)) throw core.conflict(message);
+  }
+  /** Gán sort_order = vị trí trong `ids`; chỉ ghi những mục thực sự đổi chỗ. */
+  async function applyOrder(db, table, ids) {
+    const now = nowIso();
+    const byId = mapById(await db.all(table));
+    for (const [i, id] of ids.entries()) if (byId.get(id).sort_order !== i) await save(db, table, byId.get(id), { sort_order: i }, now);
+  }
+
+  /** Khoản chờ xác nhận bị xoá hẳn (bỏ qua kỳ này); còn lại vào thùng rác. */
+  const discard = (db, x, now) =>
+    (x.pending ? db.del('transactions', x.id) : save(db, 'transactions', x, { deleted_at: now }, now));
+  async function purgeTrash(db) {
+    const cutoff = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString();
+    for (const x of await db.by('transactions', 'deleted_at')) if (x.deleted_at < cutoff) await db.del('transactions', x.id);
+  }
+  /** Theo mã tăng dần, các trường đúng thứ tự của bản sao lưu. */
+  const records = async (db, table) => (await db.all(table)).map((x) => core.makeRecord(table, x));
+  const countPending = async (db) => (await db.all('transactions')).filter((x) => x.deleted_at === null && x.pending).length;
+
   async function seed(db) {
-    for (const c of core.defaultCategories()) await db.add('categories', c);
+    const updated_at = nowIso();
+    if (!(await db.all('categories')).length) {
+      for (const c of core.defaultCategories()) await insert(db, 'categories', { ...c, updated_at });
+    }
+    await db.put('meta', { key: 'seeded' });
   }
-  const clearAll = async (db) => { for (const n of ['categories', 'transactions', 'budgets', 'meta']) await db.clear(n); };
+  async function ensureWallet(db) {
+    if (!(await db.all('wallets')).length) await insert(db, 'wallets', { ...core.defaultWallet(), updated_at: nowIso() });
+  }
   /** Giao dịch người dùng đã sửa không còn là dữ liệu mẫu nữa. */
-  async function keepFromSample(db, key, id) {
+  async function keepFromSample(db, key, ids) {
     const m = await db.get('meta', 'sample');
-    if (m?.[key].includes(id)) await db.put('meta', { ...m, [key]: m[key].filter((x) => x !== id) });
+    if (m) await db.put('meta', { ...m, [key]: m[key].filter((x) => !ids.includes(x)) });
   }
 
   return {
     mode: 'local',
 
-    /** Gọi một lần khi mở ứng dụng: tạo danh mục mặc định nếu sổ còn trống. */
+    /** Gọi một lần khi mở ứng dụng: tạo ví và danh mục mặc định cho sổ mới, dọn thùng rác quá hạn. */
     init: () => write(async (db) => {
-      if (await db.get('meta', 'seeded')) return;
-      if (!(await db.all('categories')).length) await seed(db);
-      await db.put('meta', { key: 'seeded' });
+      if (!(await db.get('meta', 'seeded'))) await seed(db);
+      await ensureWallet(db);
+      await purgeTrash(db);
     }),
 
-    categories: () => read(async (db) => (await db.all('categories')).sort(byTypeName)),
+    /* ---------- Ví ---------- */
+    wallets: () => read(allWallets),
+    createWallet: (body) => write(async (db) => {
+      const { value, fields } = core.checkWallet(core.requireObject(wire(body)));
+      core.throwIfInvalid(fields);
+      await uniqueWallet(db, value.name);
+      const sort_order = core.nextSortOrder(await db.all('wallets'));
+      const wallet = await insert(db, 'wallets', { ...value, archived: false, sort_order, updated_at: nowIso() });
+      return { ...wallet, balance: wallet.initial_balance };
+    }),
+    updateWallet: (id, body) => write(async (db) => {
+      const old = await mustGet(db, 'wallets', id);
+      const { value, fields } = core.checkWallet(core.requireObject(wire(body)), old);
+      core.throwIfInvalid(fields);
+      await uniqueWallet(db, value.name, old.id);
+      if (value.archived && !old.archived) await assertAnotherActive(db, old.id, t('Không thể lưu trữ ví cuối cùng còn dùng.'));
+      return (await withBalances(db, [await save(db, 'wallets', old, value)]))[0];
+    }),
+    orderWallets: (ids) => write(async (db) => {
+      const { ids: order } = wire({ ids });
+      core.checkOrder(order, await db.all('wallets'));
+      await applyOrder(db, 'wallets', order);
+      return allWallets(db);
+    }),
+    deleteWallet: (id) => write(async (db) => {
+      const wallet = await mustGet(db, 'wallets', id);
+      await assertAnotherActive(db, wallet.id, t('Chưa xoá được: phải còn ít nhất một ví đang dùng.'));
+      const used = [...await db.by('transactions', 'wallet_id', wallet.id), ...await db.by('transactions', 'to_wallet_id', wallet.id)];
+      const n = used.filter((x) => x.deleted_at === null).length;
+      if (n) throw core.conflict(t('Ví này còn {n} giao dịch nên chưa xoá được. Bạn có thể lưu trữ ví thay vì xoá.', { n }));
+      const rules = (await db.all('recurring')).filter((r) => r.wallet_id === wallet.id || r.to_wallet_id === wallet.id).length;
+      if (rules) throw core.conflict(t('Ví này đang được {n} khoản định kỳ dùng nên chưa xoá được.', { n: rules }));
+      for (const x of used) await db.del('transactions', x.id); // đến đây chỉ còn giao dịch trong thùng rác
+      await db.del('wallets', wallet.id);
+      return null;
+    }),
+
+    /* ---------- Danh mục ---------- */
+    categories: () => read(allCategories),
     createCategory: (body) => write(async (db) => {
-      const c = core.checkCategory(body);
-      await uniqueName(db, c);
-      return { id: await db.add('categories', c), ...c };
+      const { value, fields } = core.checkCategory(core.requireObject(wire(body)));
+      core.throwIfInvalid(fields);
+      await uniqueCategory(db, value.name, value.type);
+      const sort_order = core.nextSortOrder((await db.all('categories')).filter((c) => c.type === value.type));
+      return insert(db, 'categories', { ...value, sort_order, updated_at: nowIso() });
     }),
     updateCategory: (id, body) => write(async (db) => {
       const old = await mustGet(db, 'categories', id);
-      const c = { ...old, ...core.checkCategory(body, { withType: false }) };
-      if (body.type !== undefined && body.type !== old.type) throw core.invalid({ type: t('Không đổi được loại thu/chi của danh mục.') });
-      await uniqueName(db, c, id);
-      await db.put('categories', c);
-      return c;
+      const input = core.requireObject(wire(body));
+      const { value, fields } = core.checkCategory(input, { withType: false, current: old });
+      if (input.type !== undefined && input.type !== old.type) fields.type = t('Không đổi được loại thu/chi của danh mục.');
+      core.throwIfInvalid(fields);
+      await uniqueCategory(db, value.name, old.type, old.id);
+      return save(db, 'categories', old, value);
+    }),
+    orderCategories: (type, ids) => write(async (db) => {
+      if (!core.isType(type)) throw core.invalid({ type: t('Chọn thu hoặc chi.') });
+      const { ids: order } = wire({ ids });
+      const ofType = async () => (await allCategories(db)).filter((c) => c.type === type);
+      core.checkOrder(order, await ofType());
+      await applyOrder(db, 'categories', order);
+      return ofType();
+    }),
+    mergeCategory: (id, into_id) => write(async (db) => {
+      const source = await mustGet(db, 'categories', id);
+      const target = core.isId(into_id) ? await db.get('categories', into_id) : undefined;
+      if (!target || target.id === source.id || target.type !== source.type) {
+        throw core.invalid({ into_id: t('Chọn một danh mục khác cùng loại thu/chi.') });
+      }
+      const now = nowIso();
+      const moved = await db.by('transactions', 'category_id', source.id);
+      for (const x of moved) await save(db, 'transactions', x, { category_id: target.id }, now);
+      for (const r of await db.all('recurring')) if (r.category_id === source.id) await save(db, 'recurring', r, { category_id: target.id }, now);
+      await db.del('budgets', source.id);
+      await db.del('categories', source.id);
+      return { moved: moved.length };
     }),
     deleteCategory: (id) => write(async (db) => {
-      await mustGet(db, 'categories', id);
-      const n = await db.countOfCategory(id);
+      const category = await mustGet(db, 'categories', id);
+      const used = await db.by('transactions', 'category_id', category.id);
+      const n = used.filter((x) => x.deleted_at === null).length;
       if (n) throw core.conflict(t('Danh mục này còn {n} giao dịch nên chưa xoá được.', { n }));
-      await db.del('budgets', id);
-      await db.del('categories', id);
+      const rules = (await db.all('recurring')).filter((r) => r.category_id === category.id).length;
+      if (rules) throw core.conflict(t('Danh mục này đang được {n} khoản định kỳ dùng nên chưa xoá được.', { n: rules }));
+      for (const x of used) await db.del('transactions', x.id); // đến đây chỉ còn giao dịch trong thùng rác
+      await db.del('budgets', category.id);
+      await db.del('categories', category.id);
       return null;
     }),
 
-    transactions: (filter) => {
+    /* ---------- Giao dịch ---------- */
+    transactions: (filter) => read(async (db) => {
       const f = core.checkFilter(filter);
-      return read(async (db) => core.queryTransactions(await db.between(f.from, f.to), f));
-    },
+      return core.queryTransactions(await db.between(f.from, f.to), f);
+    }),
     createTransaction: (body) => write(async (db) => {
-      const cats = mapById(await db.all('categories'));
-      const x = { ...core.checkTransaction(body, (id) => cats.get(id)), created_at: new Date().toISOString() };
-      return { id: await db.add('transactions', x), ...x };
+      const { value, fields } = core.checkTransaction(core.requireObject(wire(body)), await linkRefs(db));
+      core.throwIfInvalid(fields);
+      const now = nowIso();
+      return core.withoutDeleted(await insert(db, 'transactions', { ...value, pending: false, created_at: now, updated_at: now }));
     }),
     updateTransaction: (id, body) => write(async (db) => {
-      const old = await mustGet(db, 'transactions', id);
-      const cats = mapById(await db.all('categories'));
-      const x = { ...old, ...core.checkTransaction(body, (c) => cats.get(c)) };
-      await db.put('transactions', x);
-      await keepFromSample(db, 'transactions', id);
-      return x;
+      const old = await mustGetActive(db, id);
+      // Không gửi wallet_id thì giữ ví cũ: chuyển sang ví mặc định sẽ âm thầm làm sai số dư hai ví.
+      const { value, fields } = core.checkTransaction(core.requireObject(wire(body)), await linkRefs(db, old.wallet_id));
+      core.throwIfInvalid(fields);
+      await keepFromSample(db, 'transactions', [old.id]);
+      return core.withoutDeleted(await save(db, 'transactions', old, value));
     }),
     deleteTransaction: (id) => write(async (db) => {
-      await mustGet(db, 'transactions', id);
-      await db.del('transactions', id);
+      await discard(db, await mustGetActive(db, id), nowIso());
+      return null;
+    }),
+    bulkTransactions: (body) => write(async (db) => {
+      const { ids, action, category, wallet_id } = core.checkBulk(wire(body), await linkRefs(db));
+      const list = [];
+      for (const id of ids) list.push(await db.get('transactions', id));
+      if (list.some((x) => !x || x.deleted_at !== null)) throw core.invalid({ ids: t('Có giao dịch không còn nữa. Tải lại trang rồi chọn lại.') });
+      if (action === 'set_category' && list.some((x) => x.type !== category.type)) {
+        throw core.invalid({ category_id: t('Có giao dịch không cùng loại thu/chi với danh mục.') });
+      }
+      if (action === 'set_wallet' && list.some((x) => x.to_wallet_id === wallet_id)) {
+        throw core.invalid({ wallet_id: t('Có khoản chuyển tiền sẽ có ví đi trùng ví đến.') });
+      }
+      const now = nowIso();
+      const change = action === 'set_category' ? { category_id: category.id } : { wallet_id };
+      for (const x of list) await (action === 'delete' ? discard(db, x, now) : save(db, 'transactions', x, change, now));
+      if (action !== 'delete') await keepFromSample(db, 'transactions', ids);
+      return { affected: list.length };
+    }),
+    pendingTransactions: () => read(async (db) =>
+      (await db.all('transactions')).filter((x) => x.deleted_at === null && x.pending).sort(core.oldestFirst).map(core.withoutDeleted)),
+    confirmTransaction: (id, body) => write(async (db) => {
+      const x = await mustGetActive(db, id);
+      if (!x.pending) throw core.conflict(t('Khoản này không ở trạng thái chờ xác nhận.'));
+      return core.withoutDeleted(await save(db, 'transactions', x, { ...core.checkConfirm(wire(body) ?? {}, x), pending: false }));
+    }),
+
+    /* ---------- Thùng rác ---------- */
+    trash: () => write(async (db) => {
+      await purgeTrash(db);
+      const items = (await db.by('transactions', 'deleted_at'))
+        .sort((a, b) => (a.deleted_at < b.deleted_at ? 1 : a.deleted_at > b.deleted_at ? -1 : b.id - a.id));
+      return { items, total: items.length };
+    }),
+    restoreTransaction: (id) => write(async (db) =>
+      core.withoutDeleted(await save(db, 'transactions', await mustGetTrashed(db, id), { deleted_at: null }))),
+    purgeTransaction: (id) => write(async (db) => {
+      await db.del('transactions', (await mustGetTrashed(db, id)).id);
+      return null;
+    }),
+    emptyTrash: () => write(async (db) => {
+      for (const x of await db.by('transactions', 'deleted_at')) await db.del('transactions', x.id);
       return null;
     }),
 
-    budgets: (month = thisMonth()) => {
+    /* ---------- Ngân sách ---------- */
+    budgets: (month) => read(async (db) => {
       const { from, to } = monthRange(core.checkMonth(month));
-      return read(async (db) => core.budgetsWithSpent(await db.all('budgets'), await db.between(from, to), month));
-    },
+      return core.budgetsWithSpent(await db.all('budgets'), core.reportable(await db.between(from, to)));
+    }),
     setBudget: (id, body) => write(async (db) => {
       const c = await mustGet(db, 'categories', id);
+      const input = core.requireObject(wire(body));
       if (c.type !== 'expense') throw core.invalid({ category_id: t('Chỉ đặt hạn mức được cho danh mục chi.') });
-      const b = { category_id: id, monthly_limit: core.checkLimit(body) };
+      const b = { category_id: c.id, monthly_limit: core.checkLimit(input) };
       await db.put('budgets', b);
-      await keepFromSample(db, 'budgets', id);
+      await keepFromSample(db, 'budgets', [c.id]);
       return b;
     }),
     deleteBudget: (id) => write(async (db) => {
-      await mustGet(db, 'budgets', id);
-      await db.del('budgets', id);
+      await db.del('budgets', (await mustGet(db, 'budgets', id)).category_id);
+      return null;
+    }),
+    budgetTotal: (month) => read(async (db) => {
+      const { from, to } = monthRange(core.checkMonth(month));
+      const limit = await db.get('meta', 'budget_total');
+      return { monthly_limit: limit?.monthly_limit ?? null, spent: core.totalSpent(core.reportable(await db.between(from, to))) };
+    }),
+    setBudgetTotal: (body) => write(async (db) => {
+      const monthly_limit = core.checkLimit(wire(body));
+      await db.put('meta', { key: 'budget_total', monthly_limit });
+      return { monthly_limit };
+    }),
+    deleteBudgetTotal: () => write(async (db) => {
+      if (!(await db.get('meta', 'budget_total'))) throw core.notFound();
+      await db.del('meta', 'budget_total');
       return null;
     }),
 
-    summary: (month = thisMonth()) => {
-      const { to } = monthRange(core.checkMonth(month));
-      return read(async (db) => core.summary(await db.between(`${addMonths(month, -1)}-01`, to), month));
-    },
-    trend: (months = 12, end = thisMonth()) => {
-      if (!Number.isInteger(months) || months < 1 || months > 36 || !isMonth(end)) throw core.invalid({ months: t('Tháng chưa đúng.') });
-      return read(async (db) => core.trend(await db.between(`${addMonths(end, 1 - months)}-01`, monthRange(end).to), months, end));
-    },
+    /* ---------- Báo cáo ---------- */
+    summary: (month, signal, wallet_id) => read(async (db) => {
+      const q = core.checkSummary(month, wallet_id);
+      const list = await db.between(`${addMonths(q.month, -1)}-01`, monthRange(q.month).to);
+      return core.summary(core.reportable(list, q.wallet_id), q.month);
+    }),
+    trend: (months, end, signal, wallet_id) => read(async (db) => {
+      const q = core.checkTrend(months, end, wallet_id);
+      const list = await db.between(`${addMonths(q.end, 1 - q.months)}-01`, monthRange(q.end).to);
+      return core.trend(core.reportable(list, q.wallet_id), q.months, q.end);
+    }),
 
-    exportCsv: (from, to) => {
-      const f = core.checkFilter({ from, to });
-      return read(async (db) => {
-        const cats = mapById(await db.all('categories'));
-        const list = (await db.between(f.from, f.to)).sort(core.newestFirst).reverse();
-        return new Blob([core.toCsv(list, (id) => cats.get(id))], { type: 'text/csv;charset=utf-8' });
-      });
-    },
-    importCsv: async (csv) => {
-      const { valid, errors } = core.readImport(csv);
-      return write(async (db) => {
-        const ids = new Map((await db.all('categories')).map((c) => [`${c.type}/${c.name}`, c.id]));
-        const created_at = new Date().toISOString();
-        for (const { category, ...row } of valid) {
-          const key = `${row.type}/${category}`;
-          if (!ids.has(key)) ids.set(key, await db.add('categories', { name: category, type: row.type, color: '#64748b', icon: '🏷️' }));
-          await db.add('transactions', { ...row, category_id: ids.get(key), created_at });
+    /* ---------- Định kỳ ---------- */
+    recurring: () => read(async (db) => (await db.all('recurring')).map(present)),
+    createRecurring: (body) => write(async (db) => {
+      const input = core.requireObject(wire(body));
+      const result = core.checkRecurring(input, await linkRefs(db));
+      core.checkResume(input.resume_from, result);
+      core.throwIfInvalid(result.fields);
+      return present(await insert(db, 'recurring', { ...result.value, last_generated: null, generated_count: 0, updated_at: nowIso() }));
+    }),
+    updateRecurring: (id, body) => write(async (db) => {
+      const old = await mustGet(db, 'recurring', id);
+      const input = core.requireObject(wire(body));
+      const result = core.checkRecurring(input, await linkRefs(db, old.wallet_id), old);
+      core.checkResume(input.resume_from, result, old);
+      core.throwIfInvalid(result.fields);
+      const next = { ...old, ...result.value };
+      if (input.resume_from !== undefined) next.last_generated = skipBefore(next, input.resume_from);
+      return present(await save(db, 'recurring', next));
+    }),
+    deleteRecurring: (id) => write(async (db) => {
+      const rule = await mustGet(db, 'recurring', id);
+      const now = nowIso();
+      for (const x of await db.by('transactions', 'recurring_id', rule.id)) {
+        await (x.pending ? db.del('transactions', x.id) : save(db, 'transactions', x, { recurring_id: null }, now));
+      }
+      await db.del('recurring', rule.id);
+      return null;
+    }),
+    /** Sinh mọi kỳ đến hạn. Gọi lại với cùng ngày không sinh thêm vì last_generated được lưu trong cùng transaction. */
+    runRecurring: (day) => write(async (db) => {
+      core.checkToday(day);
+      const now = nowIso();
+      let created = 0;
+      for (const rule of await db.all('recurring')) {
+        const dates = rule.active ? ungeneratedDates(rule, { to: day, limit: MAX_PER_RUN }) : [];
+        if (!dates.length) continue;
+        for (const date of dates) {
+          await db.add('transactions', core.makeRecord('transactions', {
+            date, type: rule.type, amount: rule.amount, category_id: rule.category_id,
+            wallet_id: rule.wallet_id, to_wallet_id: rule.to_wallet_id, note: rule.note,
+            pending: rule.mode === 'confirm', recurring_id: rule.id, occurrence_date: date, created_at: now, updated_at: now,
+          }));
         }
-        return { imported: valid.length, skipped: errors.length, errors };
-      });
-    },
-    backup: () => read(async (db) => new Blob([JSON.stringify({
-      version: 1, exported_at: new Date().toISOString(),
-      categories: await db.all('categories'), transactions: await db.all('transactions'), budgets: await db.all('budgets'),
-    }, null, 1)], { type: 'application/json' })),
+        await save(db, 'recurring', rule, { last_generated: dates.at(-1), generated_count: rule.generated_count + dates.length }, now);
+        created += dates.length;
+      }
+      return { created, pending: await countPending(db) };
+    }),
+    upcoming: (from, to) => read(async (db) => {
+      const range = core.checkUpcoming(from, to);
+      return (await db.all('recurring')).filter((r) => r.active)
+        .flatMap((r) => ungeneratedDates(r, { ...range, limit: MAX_UPCOMING }).map((date) => ({
+          recurring_id: r.id, date, type: r.type, amount: r.amount, category_id: r.category_id,
+          wallet_id: r.wallet_id, to_wallet_id: r.to_wallet_id, note: r.note,
+        })))
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.recurring_id - b.recurring_id))
+        .slice(0, MAX_UPCOMING);
+    }),
+
+    /* ---------- CSV và sao lưu ---------- */
+    exportCsv: (from, to) => read(async (db) => {
+      const range = core.checkRange(from, to);
+      const list = (await db.between(range.from, range.to)).filter(core.isLive).sort(core.oldestFirst);
+      const text = core.toCsv(list, mapById(await db.all('categories')), mapById(await db.all('wallets')));
+      return new Blob([text], { type: 'text/csv;charset=utf-8' });
+    }),
+    importCsv: (csv) => write(async (db) => {
+      const wallets = await db.all('wallets');
+      const categories = await db.all('categories');
+      const { valid, errors } = core.readImport(csv, core.pickDefaultWallet(wallets).name);
+      const now = nowIso();
+      /** Tra mã theo tên, chưa có thì tạo ở cuối danh sách. */
+      const resolve = async (table, list, name, defaults) => {
+        let hit = list.find((x) => x.name === name);
+        if (!hit) {
+          hit = await insert(db, table, { ...defaults, name, sort_order: core.nextSortOrder(list), updated_at: now });
+          list.push(hit);
+        }
+        return hit.id;
+      };
+      const byType = { income: categories.filter((c) => c.type === 'income'), expense: categories.filter((c) => c.type === 'expense') };
+      for (const { value, wallet, toWallet, category } of valid) {
+        const { type } = value;
+        const wallet_id = await resolve('wallets', wallets, wallet, core.CSV_WALLET);
+        const to_wallet_id = toWallet ? await resolve('wallets', wallets, toWallet, core.CSV_WALLET) : null;
+        const category_id = category ? await resolve('categories', byType[type], category, { ...core.CSV_CATEGORY, type }) : null;
+        await db.add('transactions', core.makeRecord('transactions', {
+          ...value, wallet_id, to_wallet_id, category_id, pending: false, created_at: now, updated_at: now,
+        }));
+      }
+      return { imported: valid.length, skipped: errors.length, errors };
+    }),
+    backup: () => read(async (db) => jsonBlob({
+      version: 2, exported_at: nowIso(),
+      wallets: await records(db, 'wallets'), categories: await records(db, 'categories'), transactions: await records(db, 'transactions'),
+      budgets: await db.all('budgets'), budget_total: (await db.get('meta', 'budget_total'))?.monthly_limit ?? null,
+      recurring: await records(db, 'recurring'),
+    })),
     restore: async (jsonText) => {
       let data;
       try { data = JSON.parse(jsonText); } catch { throw new ApiError(t('Đây không phải file sao lưu của Sổ Chi Tiêu.'), { status: 400, code: 'VALIDATION', fields: {} }); }
-      const clean = core.checkBackup(data);
+      const { budgets, budget_total, ...tables } = core.checkBackup(data);
       return write(async (db) => {
-        await clearAll(db);
-        const counts = {};
-        for (const n of ['categories', 'transactions', 'budgets']) {
-          for (const x of clean[n]) await db.put(n, x);
-          counts[n] = clean[n].length;
+        for (const n of DATA) await db.clear(n);
+        const counts = { budgets: budgets.length };
+        for (const [n, list] of Object.entries(tables)) {
+          await Promise.all(list.map((x) => db.put(n, core.makeRecord(n, x))));
+          counts[n] = list.length;
         }
+        await Promise.all(budgets.map((b) => db.put('budgets', b)));
+        if (budget_total !== null) await db.put('meta', { key: 'budget_total', monthly_limit: budget_total });
         await db.put('meta', { key: 'seeded' });
         return counts;
       });
     },
 
     /* ---------- Chỉ có ở chế độ trình duyệt ---------- */
+    /** File sao lưu bản 1 được giữ lại lúc nâng cấp sổ, hoặc null. `wipe` xoá luôn bản này. */
+    beforeUpgrade: () => read(async (db) => {
+      const [old] = await db.all('old');
+      return old ? jsonBlob(old) : null;
+    }),
     wipe: () => write(async (db) => {
-      await clearAll(db);
+      for (const n of [...DATA, 'old']) await db.clear(n);
       await seed(db);
-      await db.put('meta', { key: 'seeded' });
+      await ensureWallet(db);
     }),
     hasSample: () => read(async (db) => !!(await db.get('meta', 'sample'))),
     addSample: () => write(async (db) => {
-      if ((await db.all('transactions')).length) throw core.conflict(t('Sổ đã có giao dịch nên không thêm dữ liệu mẫu.'));
-      const data = core.sampleData(await db.all('categories'), today(), settings.currency);
+      if ((await db.all('transactions')).some((x) => x.deleted_at === null)) throw core.conflict(t('Sổ đã có giao dịch nên không thêm dữ liệu mẫu.'));
+      const data = core.sampleData(await allCategories(db), today(), settings.currency);
       const had = new Set((await db.all('budgets')).map((b) => b.category_id));
       const mark = { key: 'sample', transactions: [], budgets: [] };
-      const created_at = new Date().toISOString();
-      for (const x of data.transactions) mark.transactions.push(await db.add('transactions', { ...x, created_at }));
+      const now = nowIso();
+      const wallet_id = await defaultWalletId(db);
+      for (const x of data.transactions) {
+        mark.transactions.push((await insert(db, 'transactions', { ...x, wallet_id, pending: false, created_at: now, updated_at: now })).id);
+      }
       for (const b of data.budgets) if (!had.has(b.category_id)) { await db.put('budgets', b); mark.budgets.push(b.category_id); }
       await db.put('meta', mark);
     }),

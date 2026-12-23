@@ -4,9 +4,11 @@ import { t } from './i18n.js';
 import { parseHash } from './nav.js';
 import { paintShell, wireShell } from './prefs.js';
 import { createQuickBar } from './quick.js';
+import { today } from './format.js';
 import { settings } from './settings.js';
+import { changed, runDue } from './store.js';
 import { openTxForm } from './txform.js';
-import { button, closeAllDialogs, confirmDialog, errorState, toast } from './ui.js';
+import { button, closeAllDialogs, confirmDialog, download, errorState, errorText, toast } from './ui.js';
 import { budgets } from './views/budgets.js';
 import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
@@ -98,6 +100,8 @@ async function show() {
 
 function wire() {
   addEventListener('hashchange', () => { closeAllDialogs(); show(); });
+  // Để ứng dụng mở qua đêm rồi quay lại thì đã sang ngày mới.
+  document.addEventListener('visibilitychange', async () => { if (!document.hidden && api && await catchUp()) changed(); });
   addEventListener('data-changed', () => { bar?.outdated(); if (api) show(); });
   document.getElementById('add-tx').addEventListener('click', () => openTxForm());
   document.getElementById('skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
@@ -109,25 +113,40 @@ function wire() {
   });
 }
 
+/** Sinh khoản định kỳ đến hạn. Lỗi ở đây không được chặn người dùng mở sổ. */
+async function catchUp() {
+  try { return await runDue(); } catch (e) { console.error(e); toast(errorText(e), 'bad'); return 0; }
+}
+
 /* ---------- Khởi động ---------- */
 async function start(options) {
   view.setAttribute('aria-busy', 'true');
+  // Nâng cấp một sổ lớn có thể mất vài giây: đừng để trang trắng.
+  const slow = setTimeout(() => view.replaceChildren(h('p', { class: 'loading', role: 'status' }, t('Đang mở…'))), 400);
   try {
     if (await connect(options)) {
+      await catchUp();
+      clearTimeout(slow);
       await show();
       if (api.mode === 'local') serviceWorker();
       return;
     }
+    clearTimeout(slow);
     view.replaceChildren(errorState(
       new Error(t('Không kết nối được với máy chủ. Kiểm tra cửa sổ đang chạy Sổ Chi Tiêu còn mở không, rồi thử lại.')), () => start(),
       button(t('Dùng sổ riêng trong trình duyệt'), () => confirmDialog({
         title: t('Chuyển sang sổ trong trình duyệt?'),
         message: h('p', {}, t('Đây là một sổ khác, không có dữ liệu trên máy chủ. Dữ liệu trên máy chủ vẫn còn nguyên và sẽ hiện lại khi máy chủ chạy.')),
         confirmLabel: t('Chuyển'), busyLabel: t('Đang mở…'), action: () => connect({ forceLocal: true }),
-      }).then((ok) => { if (ok) show(); }))));
+      }).then(async (ok) => { if (ok) { await catchUp(); show(); } }))));
   } catch (e) {
+    clearTimeout(slow);
     if (e.name !== 'ApiError') console.error(e);
-    view.replaceChildren(errorState(e, () => start(options)));
+    view.replaceChildren(errorState(e, () => start(options),
+      // Không nâng cấp được sổ bản cũ: cho người dùng lấy dữ liệu ra ngay.
+      e.rescue && button(t('Tải dữ liệu cũ về máy'), async () => {
+        try { download(await e.rescue(), `sochitieu-${today()}.json`); } catch (x) { console.error(x); toast(errorText(e), 'bad'); }
+      })));
   }
   view.removeAttribute('aria-busy');
 }

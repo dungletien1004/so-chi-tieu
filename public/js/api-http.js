@@ -64,22 +64,48 @@ function qs(params) {
 const LONG = 120000;
 export const httpApi = {
   mode: 'server',
+  wallets: (signal) => request('GET', '/wallets', { signal }),
+  createWallet: (body) => request('POST', '/wallets', { body }),
+  updateWallet: (id, body) => request('PUT', `/wallets/${id}`, { body }),
+  orderWallets: (ids) => request('PUT', '/wallets/order', { body: { ids } }),
+  deleteWallet: (id) => request('DELETE', `/wallets/${id}`),
+
   categories: (signal) => request('GET', '/categories', { signal }),
   createCategory: (body) => request('POST', '/categories', { body }),
   updateCategory: (id, body) => request('PUT', `/categories/${id}`, { body }),
+  orderCategories: (type, ids) => request('PUT', '/categories/order', { body: { type, ids } }),
+  mergeCategory: (id, into_id) => request('POST', `/categories/${id}/merge`, { body: { into_id }, timeout: LONG }),
   deleteCategory: (id) => request('DELETE', `/categories/${id}`),
 
-  transactions: (filter, signal) => request('GET', '/transactions' + qs(filter), { signal }),
+  transactions: (filter = {}, signal) => request('GET', '/transactions' + qs(filter), { signal }),
   createTransaction: (body) => request('POST', '/transactions', { body }),
   updateTransaction: (id, body) => request('PUT', `/transactions/${id}`, { body }),
   deleteTransaction: (id) => request('DELETE', `/transactions/${id}`),
+  bulkTransactions: (body) => request('POST', '/transactions/bulk', { body }),
+  pendingTransactions: (signal) => request('GET', '/transactions/pending', { signal }),
+  confirmTransaction: (id, body) => request('POST', `/transactions/${id}/confirm`, { body }),
+
+  trash: (signal) => request('GET', '/trash', { signal }),
+  restoreTransaction: (id) => request('POST', `/trash/${id}/restore`),
+  purgeTransaction: (id) => request('DELETE', `/trash/${id}`),
+  emptyTrash: () => request('DELETE', '/trash'),
 
   budgets: (month, signal) => request('GET', '/budgets' + qs({ month }), { signal }),
   setBudget: (id, body) => request('PUT', `/budgets/${id}`, { body }),
   deleteBudget: (id) => request('DELETE', `/budgets/${id}`),
+  budgetTotal: (month, signal) => request('GET', '/budgets/total' + qs({ month }), { signal }),
+  setBudgetTotal: (body) => request('PUT', '/budgets/total', { body }),
+  deleteBudgetTotal: () => request('DELETE', '/budgets/total'),
 
-  summary: (month, signal) => request('GET', '/reports/summary' + qs({ month }), { signal }),
-  trend: (months, end, signal) => request('GET', '/reports/trend' + qs({ months, end }), { signal }),
+  summary: (month, signal, wallet_id) => request('GET', '/reports/summary' + qs({ month, wallet_id }), { signal }),
+  trend: (months, end, signal, wallet_id) => request('GET', '/reports/trend' + qs({ months, end, wallet_id }), { signal }),
+
+  recurring: (signal) => request('GET', '/recurring', { signal }),
+  createRecurring: (body) => request('POST', '/recurring', { body }),
+  updateRecurring: (id, body) => request('PUT', `/recurring/${id}`, { body }),
+  deleteRecurring: (id) => request('DELETE', `/recurring/${id}`),
+  runRecurring: (today) => request('POST', '/recurring/run', { body: { today }, timeout: LONG }),
+  upcoming: (from, to, signal) => request('GET', '/recurring/upcoming' + qs({ from, to }), { signal }),
 
   exportCsv: (from, to) => request('GET', '/export.csv' + qs({ from, to }), { as: 'blob', timeout: LONG }),
   importCsv: (csv) => request('POST', '/import', { body: { csv }, timeout: LONG }),

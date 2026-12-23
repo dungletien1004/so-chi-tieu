@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { today } from './format.js';
 import { t } from './i18n.js';
 import { askToPersist } from './persist.js';
 
@@ -11,8 +12,35 @@ export async function loadCategories(signal) {
 export const ensureCategories = () => (list ? Promise.resolve(list) : loadCategories());
 export const allCategories = () => list || [];
 export const categoriesOf = (type) => (list || []).filter((c) => c.type === type);
+/** Danh mục để chọn cho khoản mới: bỏ những danh mục người dùng đã ẩn. */
+export const usableCategories = () => (list || []).filter((c) => !c.hidden);
+export const pickable = (type) => usableCategories().filter((c) => c.type === type);
 export const category = (id) =>
   (list || []).find((c) => c.id === id) || { id, name: t('Danh mục không rõ'), type: 'expense', color: '#7a7594', icon: '❔' };
+
+/** Khoản thu hoặc chi; chuyển khoản và điều chỉnh số dư không có danh mục và chưa sửa được trong form ghi khoản. */
+export const isEntry = (tx) => tx.type === 'income' || tx.type === 'expense';
+/** Tên, màu, biểu tượng để hiện một giao dịch thuộc loại bất kỳ. */
+export function face(tx) {
+  if (isEntry(tx)) return category(tx.category_id);
+  return tx.type === 'transfer' ? { name: t('Chuyển khoản'), color: '#64748b', icon: '🔁' } : { name: t('Điều chỉnh số dư'), color: '#64748b', icon: '⚖️' };
+}
+
+/* ---------- Khoản định kỳ đến hạn ---------- */
+let ranOn = '';
+/** Sinh các khoản định kỳ đến hạn, mỗi ngày một lần; `force` khi quy tắc vừa đổi (tạo, sửa, khôi phục). Mỗi lượt sinh tối đa 1.000 kỳ mỗi quy tắc nên gọi tới khi hết. Trả số khoản mới. */
+export async function runDue({ force = false } = {}) {
+  const day = today();
+  if (ranOn === day && !force) return 0;
+  let total = 0;
+  for (;;) {
+    const { created } = await api.runRecurring(day);
+    if (!created) break;
+    total += created;
+  }
+  ranOn = day;
+  return total;
+}
 
 /* ---------- Giao dịch gần đây, dùng để gợi ý và nhắc ---------- */
 const PAGE = 500;
@@ -37,7 +65,9 @@ export async function addEntry(body) {
   let { category_id } = body;
   if (!category_id) {
     const income = body.type === 'income';
-    const made = await api.createCategory({ type: body.type, name: income ? t('Thu khác') : t('Khác'), color: '#64748b', icon: income ? '💵' : '📦' });
+    const name = income ? t('Thu khác') : t('Khác');
+    const made = categoriesOf(body.type).find((c) => c.name === name) // có sẵn nhưng đang ẩn
+      || await api.createCategory({ type: body.type, name, color: '#64748b', icon: income ? '💵' : '📦' });
     category_id = made.id;
     await loadCategories();
   }

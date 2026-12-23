@@ -1,13 +1,13 @@
 import { h } from '../dom.js';
 import { dateText, dayLabel, money } from '../format.js';
 import { t } from '../i18n.js';
-import { category } from '../store.js';
+import { face } from '../store.js';
 import { duplicateTransaction, openTxForm, removeTransaction } from '../txform.js';
 import { emoji, iconButton } from '../ui.js';
 
 function row(tx, deletable) {
-  const c = category(tx.category_id);
-  const sign = tx.type === 'income' ? '+' : '−';
+  const c = face(tx);
+  const sign = { income: '+', expense: '−' }[tx.type] ?? '';
   const what = { name: c.name, amount: money(tx.amount), date: dateText(tx.date) };
   return h('li', { class: 'tx' },
     h('button', { type: 'button', class: 'tx-main', id: `tx-${tx.id}`, onclick: () => openTxForm(tx) },

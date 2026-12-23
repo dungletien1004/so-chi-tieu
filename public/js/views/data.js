@@ -7,7 +7,7 @@ import { iosSteps, iosWarning } from '../notices.js';
 import { askToPersist, isIosTab, persisted, requestPersist } from '../persist.js';
 import { applySettings, installPrompt } from '../prefs.js';
 import { CURRENCIES, LANGS, settings } from '../settings.js';
-import { changed } from '../store.js';
+import { changed, runDue } from '../store.js';
 import { busy, button, confirmDialog, download, errorBox, field, showErrors, toast } from '../ui.js';
 
 /** Trình duyệt có cam kết giữ dữ liệu hay không, kèm nút xin nếu chưa. */
@@ -74,7 +74,8 @@ function restoreSection() {
       // Dữ liệu vừa khôi phục đang nằm trong chính file đó, nên lần sao lưu gần nhất là ngày của file.
       setLastBackup(info.made && info.made <= new Date() ? info.made.toISOString() : '');
       askToPersist();
-      toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(counts.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
+      await runDue({ force: true }).catch(console.error); // file cũ có thể có khoản định kỳ đã đến hạn
+      toast(t('Đã khôi phục {tx} giao dịch, {cat} danh mục, {bud} hạn mức.', { tx: num(info.transactions), cat: num(counts.categories), bud: num(counts.budgets) }));
       changed();
     }
   });

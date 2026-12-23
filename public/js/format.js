@@ -94,6 +94,14 @@ export function dayOffset(n) {
   d.setDate(d.getDate() + n);
   return iso(d);
 }
+/** Ngày lớn nhất ứng dụng chấp nhận (khớp isDate). */
+export const MAX_DATE = '2100-12-31';
+export const daysInMonth = (m) => {
+  const [y, mo] = m.split('-').map(Number);
+  return new Date(Date.UTC(y, mo, 0)).getUTCDate();
+};
+/** Số ngày từ `from` đến `to`. */
+export const daysBetween = (from, to) => (Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 864e5;
 /** Cộng n ngày vào một ngày YYYY-MM-DD. */
 export const shiftDate = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 export const thisMonth = () => today().slice(0, 7);

@@ -6,7 +6,7 @@ import { byFrequency, matchNotes, repeats } from './history.js';
 import { t } from './i18n.js';
 import { amountProblem, guessFor, quickLine } from './quick.js';
 import { settings } from './settings.js';
-import { addEntry, categoriesOf, category, changed, ensureCategories, recent } from './store.js';
+import { addEntry, category, changed, ensureCategories, face, isEntry, pickable, recent } from './store.js';
 import { busy, button, confirmDialog, emoji, errorBox, field, group, moneyInput, openDialog, showErrors, toast, uid } from './ui.js';
 
 const typeName = (type) => (type === 'income' ? t('Thu') : t('Chi'));
@@ -20,7 +20,7 @@ export function typeSwitch(value, onchange) {
 }
 
 export async function removeTransaction(tx) {
-  const c = category(tx.category_id);
+  const c = face(tx);
   const done = await confirmDialog({
     title: t('Xoá giao dịch này?'),
     message: h('p', {}, `${c.icon} ${c.name}, ${money(tx.amount)}, ${dateText(tx.date)}`, tx.note && h('br'), tx.note),
@@ -38,6 +38,8 @@ let opening = false;
 /** Mở form sửa (`tx`) hoặc ghi khoản mới. `type`: chọn sẵn thu/chi. `like`: điền sẵn theo một khoản cũ. */
 export async function openTxForm(tx = null, { type: startType, like = null } = {}) {
   if (opening || !api || document.querySelector('dialog[open]')) return;
+  // Khoản chuyển tiền, điều chỉnh số dư (từ file khôi phục hay CSV) không có thu/chi hay danh mục để sửa ở form này.
+  if ([tx, like].some((x) => x && !isEntry(x))) { toast(t('Chưa sửa được khoản này ở đây.'), 'bad'); return; }
   opening = true;
   let past;
   try {
@@ -67,10 +69,12 @@ export async function openTxForm(tx = null, { type: startType, like = null } = {
   /* ---------- Danh mục ---------- */
   const grid = h('div', { class: 'cat-grid' });
   const radio = uid('cat');
-  const ordered = { expense: categoriesOf('expense'), income: categoriesOf('income') };
+  const ordered = { expense: pickable('expense'), income: pickable('income') };
   if (settings.catOrder === 'often') for (const k of Object.keys(ordered)) ordered[k] = byFrequency(ordered[k], past, today());
   const fillGrid = () => {
-    const list = ordered[type];
+    const id = chosen[type];
+    // Khoản cũ có thể thuộc danh mục đã ẩn: vẫn hiện để biết đang chọn gì.
+    const list = !id || ordered[type].some((c) => c.id === id) ? ordered[type] : [...ordered[type], category(id)];
     grid.replaceChildren(...(list.length
       ? list.map((c) => h('label', { class: 'cat' },
         h('input', { type: 'radio', name: radio, value: String(c.id), checked: chosen[type] === c.id,

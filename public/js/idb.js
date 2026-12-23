@@ -1,38 +1,109 @@
 // Bọc IndexedDB thành vài thao tác nhỏ. Mỗi tx là một transaction nguyên tử.
 import { ApiError } from './errors.js';
 import { t } from './i18n.js';
+import { upgradeToV2 } from './migrate.js';
 
-const STORES = ['categories', 'transactions', 'budgets', 'meta'];
+const VERSION = 2;
+const STORES = ['wallets', 'categories', 'transactions', 'budgets', 'recurring', 'meta', 'old'];
+const BLOCKED_MS = 4000;
 const wrap = (req) => new Promise((ok, bad) => { req.onsuccess = () => ok(req.result); req.onerror = () => bad(req.error); });
+const failure = (message) => new ApiError(message, { status: 500, code: 'INTERNAL' });
+
+/** Các thao tác trên một transaction đang mở; test-frontend/memstore.mjs có cùng giao diện. */
+function operations(tr) {
+  const st = (n) => tr.objectStore(n);
+  return {
+    all: (n) => wrap(st(n).getAll()),
+    get: (n, key) => wrap(st(n).get(key)),
+    add: (n, value) => wrap(st(n).add(value)),
+    put: (n, value) => wrap(st(n).put(value)),
+    del: (n, key) => wrap(st(n).delete(key)),
+    clear: (n) => wrap(st(n).clear()),
+    /** Bản ghi có `index` bằng `key`; không truyền `key` thì mọi bản ghi có `index` khác null. */
+    by: (n, index, key) => wrap(st(n).index(index).getAll(key)),
+    between: (from, to) => {
+      const range = from && to ? IDBKeyRange.bound(from, to) : from ? IDBKeyRange.lowerBound(from) : to ? IDBKeyRange.upperBound(to) : null;
+      return wrap(st('transactions').index('date').getAll(range));
+    },
+  };
+}
+
+function createStores(db, tr, from) {
+  const auto = { keyPath: 'id', autoIncrement: true };
+  if (from < 1) {
+    db.createObjectStore('categories', auto);
+    const tx = db.createObjectStore('transactions', auto);
+    tx.createIndex('date', 'date');
+    tx.createIndex('category_id', 'category_id');
+    db.createObjectStore('budgets', { keyPath: 'category_id' });
+    db.createObjectStore('meta', { keyPath: 'key' }); // seeded, sample, budget_total
+  }
+  if (from < 2) {
+    db.createObjectStore('wallets', auto);
+    db.createObjectStore('recurring', auto);
+    db.createObjectStore('old', { keyPath: 'version' }); // bản sao trước khi nâng cấp
+    // null không được đánh chỉ mục, nên chỉ mục deleted_at chỉ chứa thùng rác.
+    for (const name of ['wallet_id', 'to_wallet_id', 'recurring_id', 'deleted_at']) tr.objectStore('transactions').createIndex(name, name);
+  }
+}
 
 function open(name) {
   return new Promise((ok, bad) => {
-    const req = indexedDB.open(name, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      db.createObjectStore('categories', { keyPath: 'id', autoIncrement: true });
-      const tx = db.createObjectStore('transactions', { keyPath: 'id', autoIncrement: true });
-      tx.createIndex('date', 'date');
-      tx.createIndex('category_id', 'category_id');
-      db.createObjectStore('budgets', { keyPath: 'category_id' });
-      db.createObjectStore('meta', { keyPath: 'key' });
+    const req = indexedDB.open(name, VERSION);
+    let upgrading = false;
+    let cause = null;
+    let blocked = null;
+    req.onupgradeneeded = (e) => {
+      clearTimeout(blocked);
+      const tr = req.transaction;
+      upgrading = e.oldVersion > 0;
+      createStores(req.result, tr, e.oldVersion);
+      if (e.oldVersion !== 1) return;
+      // Lỗi ở bất kỳ đâu thì huỷ cả transaction: trình duyệt trả DB về đúng bản 1.
+      upgradeToV2(operations(tr)).catch((err) => {
+        cause = err;
+        try { tr.abort(); } catch { /* đã tự huỷ */ }
+      });
     };
     req.onsuccess = () => {
+      clearTimeout(blocked);
       // Tab khác cần nâng cấp DB: nhường chỗ thay vì chặn nó.
       req.result.onversionchange = () => req.result.close();
       ok(req.result);
     };
-    req.onerror = () => bad(req.error);
+    req.onerror = () => {
+      clearTimeout(blocked);
+      bad(upgrading ? upgradeFailure(name, cause || req.error) : req.error);
+    };
+    // Tab chạy bản cũ tự nhường chỗ khi rảnh; chỉ báo khi nó giữ quá lâu.
+    req.onblocked = () => {
+      blocked = setTimeout(() => bad(failure(t('Sổ đang mở ở một tab khác nên chưa nâng cấp được. Đóng các tab Sổ Chi Tiêu khác rồi thử lại.'))), BLOCKED_MS);
+    };
   });
+}
+
+/** Lỗi kèm `rescue()`: đọc sổ bản cũ thành file sao lưu, để người dùng có đường lấy dữ liệu ra. */
+function upgradeFailure(name, cause) {
+  console.error('Không nâng cấp được sổ:', cause);
+  const kept = t('Chưa nâng cấp được sổ lên bản mới. Dữ liệu cũ vẫn còn nguyên trong trình duyệt này.');
+  const err = failure(cause?.name === 'QuotaExceededError' ? `${kept} ${t('Bộ nhớ trình duyệt đã đầy. Giải phóng dung lượng máy rồi thử lại.')}` : kept);
+  err.rescue = async () => {
+    const db = await wrap(indexedDB.open(name)); // không nêu phiên bản: mở đúng bản đang có
+    try {
+      const ops = operations(db.transaction(['categories', 'transactions', 'budgets']));
+      const [categories, transactions, budgets] = await Promise.all(['categories', 'transactions', 'budgets'].map(ops.all));
+      return new Blob([JSON.stringify({ version: 1, exported_at: new Date().toISOString(), categories, transactions, budgets }, null, 1)], { type: 'application/json' });
+    } finally { db.close(); }
+  };
+  return err;
 }
 
 function friendly(e) {
   if (e instanceof ApiError) return e;
   console.error(e);
-  const full = e?.name === 'QuotaExceededError';
-  return new ApiError(full
-    ? t('Bộ nhớ trình duyệt đã đầy nên chưa lưu được. Giải phóng dung lượng máy rồi thử lại.')
-    : t('Trình duyệt không cho lưu dữ liệu. Nếu đang ở cửa sổ ẩn danh, hãy mở bằng cửa sổ thường.'), { status: 500, code: 'INTERNAL' });
+  if (e?.name === 'QuotaExceededError') return failure(t('Bộ nhớ trình duyệt đã đầy nên chưa lưu được. Giải phóng dung lượng máy rồi thử lại.'));
+  if (e?.name === 'VersionError') return failure(t('Sổ này đã được mở bằng phiên bản mới hơn. Tải lại trang để dùng bản mới.'));
+  return failure(t('Trình duyệt không cho lưu dữ liệu. Nếu đang ở cửa sổ ẩn danh, hãy mở bằng cửa sổ thường.'));
 }
 
 export function openStore(name = 'sochitieu') {
@@ -55,23 +126,9 @@ export function openStore(name = 'sochitieu') {
           tr.onabort = () => bad(tr.error || new DOMException('aborted', 'AbortError'));
         });
         done.catch(() => {});
-        const st = (n) => tr.objectStore(n);
-        const ops = {
-          all: (n) => wrap(st(n).getAll()),
-          get: (n, key) => wrap(st(n).get(key)),
-          add: (n, value) => wrap(st(n).add(value)),
-          put: (n, value) => wrap(st(n).put(value)),
-          del: (n, key) => wrap(st(n).delete(key)),
-          clear: (n) => wrap(st(n).clear()),
-          between: (from, to) => {
-            const range = from && to ? IDBKeyRange.bound(from, to) : from ? IDBKeyRange.lowerBound(from) : to ? IDBKeyRange.upperBound(to) : null;
-            return wrap(st('transactions').index('date').getAll(range));
-          },
-          countOfCategory: (id) => wrap(st('transactions').index('category_id').count(id)),
-        };
         let out;
         try {
-          out = await fn(ops);
+          out = await fn(operations(tr));
         } catch (e) {
           try { tr.abort(); } catch { /* đã tự huỷ */ }
           await done.catch(() => {});

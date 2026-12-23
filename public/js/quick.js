@@ -6,11 +6,11 @@ import { guessCategory } from './guess.js';
 import { t } from './i18n.js';
 import { parseQuick } from './quickparse.js';
 import { settings } from './settings.js';
-import { addEntry, allCategories, categoriesOf, category, changed, ensureCategories, recent } from './store.js';
+import { addEntry, category, changed, ensureCategories, pickable, recent, usableCategories } from './store.js';
 import { openTxForm } from './txform.js';
 import { busy, button, errorText, uid } from './ui.js';
 
-export const guessFor = (note, past, type) => guessCategory(note, { categories: allCategories(), past, type, lang: settings.lang });
+export const guessFor = (note, past, type) => guessCategory(note, { categories: usableCategories(), past, type, lang: settings.lang });
 const SIGNS = { '+': 'income', '-': 'expense', '': '' };
 
 /** Ô gõ một dòng. `onsubmit` được gọi khi người dùng chọn số tiền sau lần bấm Lưu bị giữ lại. */
@@ -119,8 +119,8 @@ export function createQuickBar() {
     put(date.control, body.date);
     cat.label.textContent = t('Danh mục');
     const none = !body.category_id && h('option', { value: '' }, income ? t('Thu khác') : t('Khác'));
-    cat.control.replaceChildren(...[none, ...[['expense', t('Chi')], ['income', t('Thu')]].map(([type, label]) => categoriesOf(type).length > 0 &&
-      h('optgroup', { label }, categoriesOf(type).map((c) => h('option', { value: String(c.id) }, `${c.icon} ${c.name}`))))].filter(Boolean));
+    cat.control.replaceChildren(...[none, ...[['expense', t('Chi')], ['income', t('Thu')]].map(([type, label]) => pickable(type).length > 0 &&
+      h('optgroup', { label }, pickable(type).map((c) => h('option', { value: String(c.id) }, `${c.icon} ${c.name}`))))].filter(Boolean));
     cat.control.value = String(body.category_id ?? '');
     note.label.textContent = t('Ghi chú');
     put(note.control, body.note);
