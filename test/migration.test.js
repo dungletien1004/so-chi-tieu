@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -136,6 +136,45 @@ it('nâng cấp lỗi giữa chừng thì file bản 1 còn nguyên và vẫn đ
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
   assert.deepEqual(db.prepare(V1_TRANSACTIONS).all(), expected);
   db.close();
+});
+
+const bakOf = (path) => `${path}.truoc-nang-cap-v1.bak`;
+
+it('chép file trước khi nâng cấp; mở lại hoặc đã có bản chép thì không ghi đè', () => {
+  const { path, db: old } = createV1('chep.db');
+  const read = (db) => [V1_TRANSACTIONS, V1_CATEGORIES, V1_BUDGETS, 'SELECT * FROM sqlite_sequence ORDER BY name', 'PRAGMA user_version']
+    .map((sql) => db.prepare(sql).all());
+  const expected = read(old);
+  old.close();
+  openDb(path).close();
+  const copy = new DatabaseSync(bakOf(path), { readOnly: true });
+  assert.deepEqual(read(copy), expected);
+  copy.close();
+  assert.ok(!existsSync(`${bakOf(path)}.tmp`));
+  const bytes = readFileSync(bakOf(path));
+  openDb(path).close();
+  assert.deepEqual(readFileSync(bakOf(path)), bytes);
+
+  const second = createV1('chep2.db');
+  second.db.close();
+  writeFileSync(bakOf(second.path), 'bản cũ');
+  openDb(second.path).close();
+  assert.equal(readFileSync(bakOf(second.path), 'utf8'), 'bản cũ');
+});
+
+it('không chép được thì dừng, không nâng cấp', () => {
+  const { path, db: old } = createV1('khongchep.db');
+  old.close();
+  const bytes = readFileSync(path);
+  mkdirSync(`${bakOf(path)}.tmp`); // chỗ ghi bản chép bị một thư mục chiếm
+  assert.throws(() => openDb(path), /không tạo được bản sao dự phòng/);
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.ok(!existsSync(bakOf(path)));
+});
+
+it('DB mới tạo không sinh bản chép', () => {
+  openDb(join(dir, 'moitinh.db')).close();
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith('moitinh')), ['moitinh.db']);
 });
 
 it('DB bản 1 rỗng và DB phiên bản mới hơn', () => {

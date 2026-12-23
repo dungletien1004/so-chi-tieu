@@ -2,7 +2,7 @@ import { daysBetween, isDate } from '../dates.js';
 import { inTransaction } from '../db.js';
 import { notFound } from '../errors.js';
 import { findAll, findById, inserter, nowIso, updateById } from '../records.js';
-import { nextDate, ungeneratedDates } from '../schedule.js';
+import { nextDate, skipBefore, ungeneratedDates } from '../schedule.js';
 import { checkRecurring, queryDateRange, requireObject, throwIfInvalid } from '../validate.js';
 import { linkRefs } from './wallets.js';
 
@@ -18,9 +18,18 @@ function requireRule(db, id) {
   return rule;
 }
 
+/** resume_from chỉ có nghĩa khi yêu cầu này chuyển quy tắc từ tạm dừng sang hoạt động. */
 function parseBody(body, refs, current) {
   const { value, fields } = checkRecurring(requireObject(body), refs, current);
+  const { resume_from: resumeFrom } = body;
+  if (resumeFrom !== undefined) {
+    if (!isDate(resumeFrom)) fields.resume_from = 'Ngày tiếp tục không hợp lệ (cần dạng YYYY-MM-DD, năm 1900-2100).';
+    else if (!fields.active && !(current?.active === false && value.active)) {
+      fields.resume_from = 'Chỉ dùng được khi bật lại khoản định kỳ đang tạm dừng.';
+    }
+  }
   throwIfInvalid(fields);
+  if (resumeFrom !== undefined) value.last_generated = skipBefore({ ...current, ...value }, resumeFrom);
   return value;
 }
 

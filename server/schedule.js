@@ -46,5 +46,17 @@ export function ungeneratedDates(rule, { from = null, to, limit }) {
   return dates;
 }
 
+/**
+ * Giá trị last_generated mới khi bật lại quy tắc và bỏ qua mọi kỳ trước `resumeFrom`: kỳ cuối cùng có ngày
+ * < resumeFrom, không bao giờ lùi lại. Không xét end_date/max_count, nên về sau có nới hai giới hạn này thì
+ * các kỳ đã bỏ qua cũng không sống lại.
+ */
+export function skipBefore(rule, resumeFrom) {
+  const n = firstIndexAfter(rule, addDays(resumeFrom, -1));
+  const skipped = n === 0 ? null : occurrenceDate(rule, n - 1);
+  if (skipped === null) return rule.last_generated;
+  return rule.last_generated !== null && rule.last_generated > skipped ? rule.last_generated : skipped;
+}
+
 /** Kỳ đầu tiên chưa sinh, hoặc null nếu quy tắc đã hết. */
 export const nextDate = (rule) => ungeneratedDates(rule, { to: MAX_DATE, limit: 1 })[0] ?? null;

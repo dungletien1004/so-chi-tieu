@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { addDays, daysInMonth, isDate, MAX_DATE } from '../server/dates.js';
-import { firstIndexAfter, nextDate, occurrenceDate, ungeneratedDates } from '../server/schedule.js';
+import { firstIndexAfter, nextDate, occurrenceDate, skipBefore, ungeneratedDates } from '../server/schedule.js';
 
 const rule = (start_date, freq, interval = 1, extra = {}) => ({
   start_date, freq, interval, end_date: null, max_count: null, last_generated: null, generated_count: 0, ...extra,
@@ -40,6 +40,16 @@ it('end_date bao gồm, max_count, và giới hạn năm 2100', () => {
 it('đổi chu kỳ giữa chừng: chỉ lấy kỳ sau last_generated, max_count vẫn tính số kỳ đã sinh', () => {
   const r = rule('2024-01-01', 'monthly', 1, { max_count: 5, last_generated: '2024-01-03', generated_count: 3 });
   assert.deepEqual(ungeneratedDates(r, { to: MAX_DATE, limit: 10 }), ['2024-02-01', '2024-03-01']);
+});
+
+it('bỏ qua các kỳ trước ngày bật lại', () => {
+  const r = rule('2024-01-31', 'monthly', 1, { last_generated: '2024-01-31', generated_count: 1 });
+  assert.equal(skipBefore(r, '2024-04-30'), '2024-03-31'); // kỳ đúng ngày bật lại vẫn được sinh
+  assert.equal(skipBefore(r, '2024-05-01'), '2024-04-30');
+  assert.equal(skipBefore(r, '2024-02-29'), '2024-01-31');
+  assert.equal(skipBefore({ ...r, last_generated: '2024-06-30' }, '2024-03-01'), '2024-06-30'); // không lùi lại
+  assert.equal(skipBefore(rule('2024-01-31', 'monthly'), '2024-01-31'), null);
+  assert.equal(skipBefore(rule('2024-01-31', 'monthly', 1, { end_date: '2024-02-29' }), '2024-05-01'), '2024-04-30');
 });
 
 /** Cách làm chậm và khác hẳn: đi từng ngày, hỏi "hôm nay có phải ngày của một kỳ không". */

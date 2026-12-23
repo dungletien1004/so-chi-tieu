@@ -112,8 +112,8 @@ export function checkBackup(body) {
     const { value, fields: errors } = result;
     const { last_generated: last, generated_count: count } = item;
     if (last !== null && !isDate(last)) errors.last_generated = 'Ngày không hợp lệ.';
-    // Hai trường này lệch nhau thì lần chạy sau sẽ sinh trùng hoặc bỏ sót kỳ.
-    if (!isCount(count) || (count === 0) !== (last === null)) errors.generated_count = 'Số kỳ đã tạo không khớp với kỳ cuối.';
+    // Đã sinh mà không biết kỳ cuối thì lần chạy sau sẽ sinh trùng. Chiều ngược lại hợp lệ: các kỳ bị bỏ qua khi bật lại.
+    if (!isCount(count) || (count > 0 && last === null)) errors.generated_count = 'Số kỳ đã tạo không khớp với kỳ cuối.';
     Object.assign(value, { last_generated: last, generated_count: count });
     return result;
   });

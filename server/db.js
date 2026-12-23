@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -64,7 +64,7 @@ export function openDb(path = defaultDbPath()) {
     db.exec('PRAGMA busy_timeout = 5000;');
     // LIKE/lower() của SQLite chỉ hiểu ASCII nên cần hàm riêng cho tiếng Việt.
     db.function('fold', { deterministic: true }, foldText);
-    migrate(db);
+    migrate(db, path);
     purgeTrash(db);
   } catch (err) {
     db.close();
@@ -73,7 +73,38 @@ export function openDb(path = defaultDbPath()) {
   return db;
 }
 
-function migrate(db) {
+/**
+ * Chép file DB trước khi nâng cấp, để còn đường lui nếu người dùng cần chạy lại bản ứng dụng cũ.
+ * Gọi khi `migrate` đang giữ khoá ghi, nên bản chép đúng bằng dữ liệu sắp được nâng cấp. Bản chép có từ trước thì giữ.
+ */
+function copyBeforeUpgrade(path, version) {
+  const target = `${path}.truoc-nang-cap-v${version}.bak`;
+  if (existsSync(target)) return;
+  // Ghi ra tên tạm rồi mới đổi tên: bản chép dở dang không được mang tên của bản chép hoàn chỉnh.
+  const partial = `${target}.tmp`;
+  try {
+    rmSync(partial, { force: true });
+    const source = new DatabaseSync(path, { readOnly: true });
+    try {
+      source.prepare('VACUUM INTO ?').run(partial);
+    } finally {
+      source.close();
+    }
+    const file = openSync(partial, 'r+');
+    try {
+      fsyncSync(file);
+    } finally {
+      closeSync(file);
+    }
+    renameSync(partial, target);
+  } catch (cause) {
+    throw new Error(
+      `Chưa nâng cấp dữ liệu vì không tạo được bản sao dự phòng: ${target}\nFile được giữ nguyên. Hãy kiểm tra dung lượng trống và quyền ghi của thư mục rồi chạy lại.`,
+      { cause });
+  }
+}
+
+function migrate(db, path) {
   // Dựng lại bảng cha khi khoá ngoại đang bật sẽ xoá lan sang budgets. SQLite chỉ cho đổi cờ này ngoài transaction.
   db.exec('PRAGMA foreign_keys = OFF');
   inTransaction(db, () => {
@@ -82,6 +113,7 @@ function migrate(db) {
     if (version > SCHEMA_VERSION) {
       throw new Error(`Cơ sở dữ liệu thuộc phiên bản mới hơn (${version}) so với ứng dụng (${SCHEMA_VERSION}).`);
     }
+    if (version > 0 && version < SCHEMA_VERSION && path !== ':memory:') copyBeforeUpgrade(path, version);
     if (version < 1) createV1(db);
     if (version < 2) upgradeToV2(db);
     if (db.prepare('SELECT COUNT(*) AS n FROM categories').get().n === 0) seedCategories(db);

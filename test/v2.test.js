@@ -468,6 +468,47 @@ describe('định kỳ', () => {
       [['2024-01-31', 500], ['2024-02-29', 500], ['2024-03-06', 900]]);
   });
 
+  it('bật lại với resume_from: bỏ qua kỳ trong lúc tạm dừng mà không tốn max_count', async () => {
+    await addRule({ max_count: 4 });
+    await run('2024-01-31');
+    await ok('PUT', '/api/recurring/1', ruleBody({ active: false }));
+    assert.deepEqual(await run('2024-04-30'), { created: 0, pending: 0 });
+    const rule = await ok('PUT', '/api/recurring/1', ruleBody({ active: true, resume_from: '2024-04-30' }));
+    assert.ok(!('resume_from' in rule));
+    assert.deepEqual([rule.active, rule.last_generated, rule.generated_count, rule.next_date], [true, '2024-03-31', 1, '2024-04-30']);
+    assert.deepEqual(await run('2024-12-31'), { created: 3, pending: 0 });
+    assert.deepEqual((await snapshot()).transactions.map((t) => t.date), ['2024-01-31', '2024-04-30', '2024-05-31', '2024-06-30']);
+  });
+
+  it('bật lại không gửi resume_from thì sinh bù; quy tắc chưa sinh kỳ nào vẫn bỏ qua, sao lưu và khôi phục được', async () => {
+    await addRule({ active: false });
+    await addRule({ active: false });
+    await ok('PUT', '/api/recurring/1', ruleBody({ active: true }));
+    // Chu kỳ mới gửi cùng lúc được dùng để tính kỳ bỏ qua.
+    const skipped = await ok('PUT', '/api/recurring/2', ruleBody({ active: true, freq: 'daily', resume_from: '2024-03-31' }));
+    assert.deepEqual([skipped.last_generated, skipped.generated_count, skipped.next_date], ['2024-03-30', 0, '2024-03-31']);
+    const backup = await snapshot();
+    await ok('POST', '/api/restore', backup);
+    assert.deepEqual(await snapshot(), backup);
+    assert.deepEqual(await run('2024-03-31'), { created: 3 + 1, pending: 0 });
+  });
+
+  it('resume_from sai dạng hoặc gửi khi không phải đang bật lại', async () => {
+    const extra = { active: true, resume_from: '2024-03-01' };
+    await bad('POST', '/api/recurring', ruleBody(extra), 'resume_from');
+    await addRule();
+    await bad('PUT', '/api/recurring/1', ruleBody(extra), 'resume_from'); // đang hoạt động sẵn
+    await bad('PUT', '/api/recurring/1', ruleBody({ ...extra, active: false }), 'resume_from');
+    await ok('PUT', '/api/recurring/1', ruleBody({ active: false }));
+    await unchanged(async () => {
+      await bad('PUT', '/api/recurring/1', ruleBody({ resume_from: '2024-03-01' }), 'resume_from'); // active giữ false
+      await bad('PUT', '/api/recurring/1', ruleBody({ ...extra, active: 'x' }), 'active');
+      for (const value of ['2024-02-30', 'x', 5, null]) {
+        await bad('PUT', '/api/recurring/1', ruleBody({ active: true, resume_from: value }), 'resume_from');
+      }
+    });
+  });
+
   it('chế độ confirm: chờ xác nhận, sửa, xác nhận, bỏ qua', async () => {
     await addRule({ mode: 'confirm' });
     assert.deepEqual(await run('2024-03-31'), { created: 3, pending: 3 });
@@ -645,7 +686,7 @@ describe('sao lưu v2', () => {
     await broken((b) => { b.transactions[pending].pending = 'x'; }, `transactions[${pending}].pending`);
     await broken((b) => { b.transactions[pending].occurrence_date = '2024-02-31'; }, `transactions[${pending}].occurrence_date`);
     await broken((b) => { b.transactions[pending].recurring_id = 99; }, `transactions[${pending}].recurring_id`);
-    await broken((b) => { b.recurring[0].generated_count = 0; }, 'recurring[0].generated_count');
+    await broken((b) => { b.recurring[0].last_generated = null; }, 'recurring[0].generated_count');
     await broken((b) => { b.recurring[0].last_generated = 'x'; }, 'recurring[0].last_generated');
     await broken((b) => { b.recurring[0].interval = 0; }, 'recurring[0].interval');
   });
