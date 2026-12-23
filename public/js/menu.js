@@ -17,6 +17,7 @@ export const MENU = [
   { route: 'dinh-ky', place: 'more', icon: 'repeat', label: () => t('Định kỳ') },
   { route: 'danh-muc', place: 'more', icon: 'tag', label: () => t('Danh mục', { n: 2 }) },
   { route: 'thung-rac', place: 'more', icon: 'trash', label: () => t('Thùng rác') },
+  { route: 'nhap-sao-ke', place: 'more', icon: 'bank', label: () => t('Nhập sao kê') },
   { route: 'du-lieu', place: 'more', icon: 'save', label: () => t('Sao lưu và dữ liệu') },
   { route: 'cai-dat', place: 'last', icon: 'sliders', label: () => t('Cài đặt') },
 ];

@@ -1,5 +1,8 @@
 // Bản dịch tiếng Anh. Khoá là câu tiếng Việt gốc; "số ít|số nhiều" chọn theo tham số n.
+import bank from './en-bank.js';
+
 export default {
+  ...bank,
   // Khung và điều hướng
   'Sổ Chi Tiêu': 'Sổ Chi Tiêu',
   'Tới nội dung chính': 'Skip to main content',

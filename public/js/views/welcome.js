@@ -122,7 +122,7 @@ export async function welcome(signal) {
         h('h1', { tabindex: '-1' }, t('Ghi một dòng, biết tiền đi đâu.')),
         h('p', { class: 'sub' }, t('Gõ như nhắn tin. Sổ tự hiểu số tiền và danh mục.')), first.el),
       h('div', { class: 'welcome-more' }, look, promises(signal),
-        h('div', { class: 'actions center' }, restorePicker(t('Tôi có file sao lưu'), 'quiet'), h('a', { class: 'btn quiet', href: '#/cai-dat' }, t('Cài đặt'))))),
+        h('div', { class: 'actions center' }, restorePicker(t('Tôi có file sao lưu'), 'quiet'), h('a', { class: 'btn quiet', href: '#/nhap-sao-ke' }, t('Tôi có sao kê ngân hàng')), h('a', { class: 'btn quiet', href: '#/cai-dat' }, t('Cài đặt'))))),
     side);
   // Điện thoại: không gọi bàn phím lên vì nó che hết lời chào.
   node.onshow = () => { if (matchMedia('(hover: hover) and (pointer: fine)').matches) first.input.focus({ preventScroll: true }); };

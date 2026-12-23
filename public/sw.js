@@ -1,9 +1,10 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = 'bed833c027c8';
+const VERSION = '4354c008f6c3';
 const SHELL = [
   './',
   './css/app.css',
+  './css/bank.css',
   './fonts/baloo700.woff2',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -15,6 +16,15 @@ const SHELL = [
   './js/api-local.js',
   './js/api.js',
   './js/backup.js',
+  './js/bank/commit.js',
+  './js/bank/learn.js',
+  './js/bank/mapper.js',
+  './js/bank/picker.js',
+  './js/bank/reader.js',
+  './js/bank/review.js',
+  './js/bank/rows.js',
+  './js/bank/texts.js',
+  './js/bank/worker.js',
   './js/bulk.js',
   './js/cache.js',
   './js/charts-scale.js',
@@ -23,6 +33,7 @@ const SHELL = [
   './js/core.js',
   './js/dom.js',
   './js/early.js',
+  './js/en-bank.js',
   './js/en.js',
   './js/errors.js',
   './js/feedback.js',
@@ -77,6 +88,7 @@ const SHELL = [
   './js/views/recurring.js',
   './js/views/rows.js',
   './js/views/settings.js',
+  './js/views/statement.js',
   './js/views/transactions.js',
   './js/views/trash.js',
   './js/views/wallets.js',

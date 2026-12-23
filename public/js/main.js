@@ -24,6 +24,8 @@ import { wallets } from './views/wallets.js';
 
 // Tên, biểu tượng và vị trí trong thanh điều hướng nằm ở menu.js.
 const VIEWS = {
+  // Chỉ nạp khi cần: màn hình này kéo theo cả thư viện đọc file.
+  'nhap-sao-ke': async (...args) => (await import('./views/statement.js')).statement(...args),
   'tong-quan': dashboard,
   'giao-dich': transactions,
   'ngan-sach': budgets,

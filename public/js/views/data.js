@@ -1,4 +1,5 @@
 import { api, inSample } from '../api.js';
+import { forgetBank } from '../bank/learn.js';
 import { h } from '../dom.js';
 import { backupButtons, describeBackup, lastBackupText, setLastBackup } from '../backup.js';
 import { dateText, iso, num, today } from '../format.js';
@@ -125,6 +126,10 @@ function importResult() {
     errors.length > 200 && h('p', { class: 'hint' }, t('Chỉ hiện 200 dòng đầu.')));
 }
 
+const statementSection = () => h('section', { class: 'card' }, h('h2', {}, t('Nhập sao kê ngân hàng')),
+  h('p', {}, t('Lấy giao dịch từ file sao kê tải về hoặc tin nhắn biến động số dư. File được đọc trong máy này, và bạn xem trước mọi khoản.')),
+  h('div', { class: 'actions start' }, h('a', { class: 'btn', href: '#/nhap-sao-ke' }, t('Nhập sao kê…'))));
+
 function importSection() {
   const err = errorBox();
   const pick = filePicker(t('Chọn file…'), '.csv,text/csv', async (file) => {
@@ -169,7 +174,7 @@ function wipeSection() {
         title: t('Xoá sạch dữ liệu?'), message: h('p', {}, t('Không hoàn tác được. Nếu còn cần, hãy tải file sao lưu trước.')),
         consent: t('Tôi hiểu toàn bộ sổ sẽ bị xoá'), confirmLabel: t('Xoá sạch'), action: api.wipe,
       });
-      if (done) { lastImport = null; setLastBackup(''); toast(t('Đã xoá sạch dữ liệu.')); changed(); }
+      if (done) { lastImport = null; forgetBank(); setLastBackup(''); toast(t('Đã xoá sạch dữ liệu.')); changed(); }
     }, 'danger-text')));
 }
 
@@ -181,5 +186,5 @@ export async function data() {
       h('div', { class: 'actions start' }, button(t('Mở sổ của tôi'), closeSample, 'primary'))));
   }
   const [state, any, , before] = await Promise.all([api.mode === 'local' ? persisted() : null, api.transactions({ limit: 1 }), tryWallets(), api.beforeUpgrade?.().catch(() => null)]);
-  return h('div', { class: 'narrow stack' }, head, whereSection(state, any.total), restoreSection(), exportSection(), importSection(), upgradeSection(before), wipeSection());
+  return h('div', { class: 'narrow stack' }, head, whereSection(state, any.total), restoreSection(), statementSection(), exportSection(), importSection(), upgradeSection(before), wipeSection());
 }
