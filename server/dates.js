@@ -19,6 +19,16 @@ export const addMonths = (month, delta) => {
 export const monthDays = (month) =>
   Array.from({ length: daysInMonth(month) }, (_, i) => `${month}-${pad(i + 1)}`);
 
+/** Ngày lớn nhất ứng dụng chấp nhận (khớp isDate). */
+export const MAX_DATE = '2100-12-31';
+
+const utc = (date) => Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8)));
+
+export const addDays = (date, delta) => new Date(utc(date) + delta * 86_400_000).toISOString().slice(0, 10);
+
+/** Số ngày từ `from` đến `to`. */
+export const daysBetween = (from, to) => (utc(to) - utc(from)) / 86_400_000;
+
 const yearOk = (s) => { const y = Number(s.slice(0, 4)); return y >= 1900 && y <= 2100; };
 
 export const isMonth = (s) =>

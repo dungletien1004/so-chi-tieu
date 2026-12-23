@@ -12,9 +12,12 @@ export const unescapeFormula = (s) => (ESCAPED.test(s) ? s.slice(1) : s);
 
 const quote = (s) => (/[",\r\n]|^\s|\s$/.test(s) ? `"${s.replaceAll('"', '""')}"` : s);
 
+// Số (kể cả số âm của khoản điều chỉnh) không thể là công thức nên giữ nguyên để bảng tính vẫn cộng được.
+const toCell = (v) => (typeof v === 'number' ? String(v) : quote(escapeFormula(String(v))));
+
 /** rows: mảng các mảng giá trị. Kết quả có BOM và dùng CRLF. */
 export function stringifyCsv(rows) {
-  return BOM + rows.map((row) => row.map((c) => quote(escapeFormula(String(c)))).join(',') + '\r\n').join('');
+  return BOM + rows.map((row) => row.map(toCell).join(',') + '\r\n').join('');
 }
 
 /**

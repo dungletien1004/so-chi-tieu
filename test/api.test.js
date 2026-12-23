@@ -1,45 +1,27 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, describe, it } from 'node:test';
-import { createApp } from '../server/app.js';
 import { addMonths, currentMonth } from '../server/dates.js';
-import { openDb } from '../server/db.js';
+import { inserter } from '../server/records.js';
+import { expectError, startApi, UUID } from './helpers.js';
 
+let api;
 let db;
-let server;
 let base;
+let call;
 
 async function start() {
-  db = openDb(':memory:');
-  server = createApp({ db });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  base = `http://127.0.0.1:${server.address().port}`;
+  api = await startApi();
+  ({ db, base, call } = api);
 }
 
-async function stop() {
-  server.closeAllConnections();
-  await new Promise((done) => server.close(done));
-  db.close();
-}
+const stop = () => api.stop();
 
-async function call(method, path, body, headers = {}) {
-  const res = await fetch(base + path, {
-    method,
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-  });
-  const text = await res.text();
-  const isJson = res.headers.get('content-type')?.startsWith('application/json');
-  return { status: res.status, body: isJson ? JSON.parse(text) : text, headers: res.headers };
-}
-
-async function expectError(promise, status, code, ...fields) {
-  const { status: actual, body } = await promise;
-  assert.equal(actual, status, JSON.stringify(body));
-  assert.equal(body.error.code, code);
-  assert.ok(body.error.message);
-  if (code === 'VALIDATION') assert.deepEqual(Object.keys(body.error.fields).sort(), fields.sort());
-  else assert.ok(!('fields' in body.error));
-  return body.error;
+/** Bỏ các trường đổi theo từng lần chạy, sau khi kiểm tra dạng của chúng. */
+function stable({ uid, updated_at, ...rest }) {
+  assert.match(uid, UUID);
+  assert.equal(new Date(updated_at).toISOString(), updated_at);
+  return rest;
 }
 
 const categoryId = (name, type = 'expense') =>
@@ -106,16 +88,14 @@ describe('chung', () => {
 });
 
 describe('danh mục', () => {
-  it('có đủ danh mục mặc định, sắp theo type rồi name', async () => {
+  it('có đủ danh mục mặc định, sắp theo type rồi sort_order', async () => {
     const { body } = await call('GET', '/api/categories');
     assert.deepEqual(body.map((c) => c.name), [
-      'Ăn uống', 'Đi lại', 'Giải trí', 'Giáo dục', 'Hoá đơn', 'Khác', 'Mua sắm', 'Nhà ở', 'Sức khoẻ',
-      'Đầu tư', 'Lương', 'Thu khác', 'Thưởng',
-    ].sort((a, b) => {
-      const income = ['Đầu tư', 'Lương', 'Thu khác', 'Thưởng'];
-      return income.includes(a) - income.includes(b) || a.localeCompare(b, 'vi');
-    }));
-    assert.deepEqual(Object.keys(body[0]).sort(), ['color', 'icon', 'id', 'name', 'type']);
+      'Ăn uống', 'Đi lại', 'Nhà ở', 'Hoá đơn', 'Mua sắm', 'Giải trí', 'Sức khoẻ', 'Giáo dục', 'Khác',
+      'Lương', 'Thưởng', 'Đầu tư', 'Thu khác',
+    ]);
+    assert.deepEqual(body.map((c) => c.sort_order), [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3]);
+    assert.deepEqual(Object.keys(body[0]), ['id', 'uid', 'name', 'type', 'color', 'icon', 'sort_order', 'hidden', 'updated_at']);
     assert.equal(body[0].name, 'Ăn uống');
   });
 
@@ -123,11 +103,12 @@ describe('danh mục', () => {
     const created = await call('POST', '/api/categories', { name: '  Thú cưng ', type: 'expense', color: '#ABCDEF', icon: '🐶' });
     assert.equal(created.status, 201);
     const { id } = created.body;
-    assert.deepEqual(created.body, { id, name: 'Thú cưng', type: 'expense', color: '#abcdef', icon: '🐶' });
+    assert.deepEqual(stable(created.body), { id, name: 'Thú cưng', type: 'expense', color: '#abcdef', icon: '🐶', sort_order: 9, hidden: false });
 
     const updated = await call('PUT', `/api/categories/${id}`, { name: 'Mèo', color: '#000000', icon: '👨‍👩‍👧' });
     assert.equal(updated.status, 200);
-    assert.deepEqual(updated.body, { id, name: 'Mèo', type: 'expense', color: '#000000', icon: '👨‍👩‍👧' });
+    assert.deepEqual(stable(updated.body), { id, name: 'Mèo', type: 'expense', color: '#000000', icon: '👨‍👩‍👧', sort_order: 9, hidden: false });
+    assert.equal(updated.body.uid, created.body.uid);
 
     const removed = await call('DELETE', `/api/categories/${id}`);
     assert.equal(removed.status, 204);
@@ -174,14 +155,19 @@ describe('danh mục', () => {
 describe('giao dịch', () => {
   it('tạo, sửa, xoá', async () => {
     const tx = await addTx('2024-02-29', 45000, { note: ' Phở bò ' });
-    assert.deepEqual(Object.keys(tx).sort(), ['amount', 'category_id', 'created_at', 'date', 'id', 'note', 'type']);
+    assert.deepEqual(Object.keys(tx), ['id', 'uid', 'date', 'type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 'note',
+      'pending', 'recurring_id', 'occurrence_date', 'created_at', 'updated_at']);
     assert.equal(tx.note, 'Phở bò');
     assert.equal(new Date(tx.created_at).toISOString(), tx.created_at);
 
     const change = { date: '2024-03-01', type: 'income', amount: 9, category_id: categoryId('Lương', 'income') };
     const updated = await call('PUT', `/api/transactions/${tx.id}`, change);
     assert.equal(updated.status, 200);
-    assert.deepEqual(updated.body, { ...change, id: tx.id, note: '', created_at: tx.created_at });
+    assert.equal(updated.body.uid, tx.uid);
+    assert.deepEqual(stable(updated.body), {
+      ...change, id: tx.id, note: '', created_at: tx.created_at,
+      wallet_id: 1, to_wallet_id: null, pending: false, recurring_id: null, occurrence_date: null,
+    });
 
     assert.equal((await call('DELETE', `/api/transactions/${tx.id}`)).status, 204);
     await expectError(call('DELETE', `/api/transactions/${tx.id}`), 404, 'NOT_FOUND');
@@ -244,8 +230,10 @@ describe('giao dịch', () => {
   });
 
   it('limit mặc định 50, tối đa 500', async () => {
-    const insert = db.prepare("INSERT INTO transactions (date, type, amount, category_id, created_at) VALUES ('2024-01-01', 'expense', 1, ?, 'x')");
-    for (let i = 0; i < 510; i++) insert.run(categoryId('Khác'));
+    const insert = inserter(db, 'transactions');
+    for (let i = 0; i < 510; i++) {
+      insert({ date: '2024-01-01', type: 'expense', amount: 1, category_id: categoryId('Khác'), wallet_id: 1, note: '', pending: false, created_at: 'x', updated_at: 'x' });
+    }
     assert.equal((await call('GET', '/api/transactions')).body.items.length, 50);
     assert.equal((await call('GET', '/api/transactions?limit=9999')).body.items.length, 500);
   });
@@ -352,7 +340,10 @@ describe('CSV', () => {
     const { res, csv } = await exportCsv();
     assert.equal(res.headers.get('content-type'), 'text/csv; charset=utf-8');
     assert.match(res.headers.get('content-disposition'), /^attachment/);
-    assert.equal(csv, '\ufeffdate,type,category,amount,note\r\n2024-05-01,expense,Ăn uống,100,\r\n2024-05-02,expense,Ăn uống,200,"hai, ba"\r\n');
+    assert.equal(csv, [
+      '\ufeffdate,type,category,amount,note,wallet,to_wallet', '2024-05-01,expense,Ăn uống,100,,Tiền mặt,',
+      '2024-05-02,expense,Ăn uống,200,"hai, ba",Tiền mặt,', '',
+    ].join('\r\n'));
     assert.equal((await exportCsv('?from=2024-05-02&to=2024-05-02')).csv.split('\r\n').length, 3);
     await expectError(call('GET', '/api/export.csv?from=x'), 400, 'VALIDATION', 'from');
   });
@@ -437,13 +428,13 @@ describe('sao lưu và phục hồi', () => {
     await addTx('2024-05-02', 5, { category: 'Lương', type: 'income' });
     await call('PUT', `/api/budgets/${categoryId('Khác')}`, { monthly_limit: 9 });
     const backup = await snapshot();
-    assert.equal(backup.version, 1);
+    assert.equal(backup.version, 2);
 
     await addTx('2024-05-03', 1);
     await call('DELETE', `/api/categories/${categoryId('Khác')}`);
     const res = await call('POST', '/api/restore', backup);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { categories: 13, transactions: 2, budgets: 1 });
+    assert.deepEqual(res.body, { wallets: 1, categories: 13, transactions: 2, budgets: 1, recurring: 0 });
     assert.deepEqual(await snapshot(), backup);
   });
 
@@ -457,12 +448,12 @@ describe('sao lưu và phục hồi', () => {
       await expectError(call('POST', '/api/restore', copy), 400, 'VALIDATION', ...fields);
       assert.deepEqual(await snapshot(), before);
     };
-    await broken((b) => { b.version = 2; }, 'version');
+    await broken((b) => { b.version = 3; }, 'version');
     await broken((b) => { delete b.budgets; }, 'budgets');
     await broken((b) => { b.transactions[0].amount = -1; }, 'transactions[0].amount');
     await broken((b) => { b.transactions[0].category_id = 9999; }, 'transactions[0].category_id');
     await broken((b) => { b.transactions[0].created_at = 'hôm qua'; }, 'transactions[0].created_at');
-    await broken((b) => { b.transactions.push(b.transactions[0]); }, 'transactions[1].id');
+    await broken((b) => { b.transactions.push(b.transactions[0]); }, 'transactions[1].id', 'transactions[1].uid');
     // Mã sát giới hạn số nguyên của JS: giao dịch tạo sau đó sẽ làm mọi lần đọc báo lỗi 500.
     await broken((b) => { b.transactions[0].id = Number.MAX_SAFE_INTEGER; }, 'transactions[0].id');
     await broken((b) => { b.categories[12].id = Number.MAX_SAFE_INTEGER; }, 'categories[12].id');
@@ -490,7 +481,7 @@ describe('sao lưu và phục hồi', () => {
     db.exec(`CREATE TRIGGER boom BEFORE INSERT ON transactions WHEN NEW.note = 'boom'
              BEGIN SELECT RAISE(ABORT, 'boom'); END`);
     const bad = structuredClone(before);
-    bad.transactions.push({ ...bad.transactions[0], id: 50, note: 'boom' });
+    bad.transactions.push({ ...bad.transactions[0], id: 50, uid: randomUUID(), note: 'boom' });
     await expectError(call('POST', '/api/restore', bad), 500, 'INTERNAL');
     assert.deepEqual(await snapshot(), before);
     assert.equal((await call('POST', '/api/restore', before)).status, 200);
