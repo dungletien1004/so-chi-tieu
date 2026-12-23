@@ -7,8 +7,8 @@ import { HEADER_SCAN, ROLES, findHeader, fingerprint, rolesOf } from './header.j
 import { readHtml } from './html.js';
 import { inferColumns, inferSigns, reconcile } from './reconcile.js';
 import { clipRow, readPreamble, readTable } from './table.js';
-import { cellText, fold, isBlank, label } from './text.js';
-import { foreignCurrency } from './values.js';
+import { cellText, fold, hash, isBlank, label } from './text.js';
+import { foreignCurrency, looksSwapped, parseDate } from './values.js';
 import { readXlsx } from './xlsx.js';
 
 export { StatementError, LIMITS } from './errors.js';
@@ -62,7 +62,7 @@ function interpret(book, options) {
     const plan = {
       index, sheet, source: 'header', columns: header.columns, scores: header.scores, fees: header.fees,
       headerRows: sheet.rows.slice(header.at, header.at + header.count), start: header.at + header.count,
-      others: found.slice(1).map((x) => x.index),
+      others: [...(header.earlier ? [index] : []), ...found.slice(1).map((x) => x.index)],
     };
     const first = build(book, plan, options);
     if (first.balance.status !== 'mismatch' || first.balance.matched * 2 >= first.balance.checked) return first;
@@ -187,12 +187,27 @@ function currencyOf(plan, rows) {
   const head = plan.headerRows.flatMap((r) => r.cells.map(label)).join(' ');
   const inHeader = foreignCurrency(head);
   if (inHeader) return inHeader;
+  let mentioned = null;
   for (const row of rows) {
     const cells = row.cells.map(label);
-    const at = cells.findIndex((s) => s && /^\W*(loai tien|tien te|don vi tien|currency|ccy)/.test(s));
-    if (at >= 0) return foreignCurrency(cells.slice(at).join(' ')) ?? 'VND';
+    const at = cells.findIndex((s) => s && /^\W*(loai tien(?! gui)|tien te|don vi tien|currency|ccy)/.test(s));
+    if (at < 0) { for (const s of cells) if (s && !/\bvnd\b/.test(s)) mentioned ??= foreignCurrency(s); continue; }
+    const value = (s) => (s ?? '').replace(/loai tien|tien te|don vi(?: tien)?|currency|ccy|\b(?:te|code|unit)\b/g, ' ').replace(/[^a-z]+/g, ' ').trim();
+    const text = value(cells[at]) || value(cells.slice(at + 1).find(Boolean));
+    if (!text) continue;
+    // Tên tiền không nhận ra ("US Dollar", "NZD") không được mặc định là VND.
+    return foreignCurrency(text) ?? (/\b(?:vnd|dong|d)\b/.test(text) ? 'VND' : 'OTHER');
   }
-  return null;
+  return mentioned;
+}
+
+const DAY = '(\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{4}|\\d{4}-\\d{2}-\\d{2})(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?';
+const PERIOD = new RegExp(`\\b(?:tu|from)\\b\\D{0,60}${DAY}\\D{0,60}?\\b(?:den|to|toi)\\b\\D{0,60}${DAY}`);
+/** Kỳ sao kê ghi ở đầu file: bằng chứng duy nhất độc lập với cột ngày. */
+function statedPeriod(rows) {
+  const m = PERIOD.exec(rows.flatMap((r) => r.cells.map(label)).filter(Boolean).join(' | '));
+  const from = m && parseDate(m[1])?.date, to = m && parseDate(m[2])?.date;
+  return from && to && from <= to ? { from, to } : null;
 }
 
 const preview = (book) => book.sheets.slice(0, 10).map((s, index) => ({
@@ -209,9 +224,9 @@ const describeMapping = (plan, confidence, extra = {}) => ({
 });
 
 const fileInfo = (book) => ({ format: book.format, encoding: book.encoding ?? null, delimiter: book.delimiter ?? null });
-function fileWarnings(book, warn) {
+function fileWarnings(book, warn, cut = false) {
   if (book.guessed) warn('ENCODING_GUESSED', 'check', { encoding: book.encoding });
-  if (book.unclosed) warn('CSV_UNCLOSED_QUOTE', 'check');
+  if (book.unclosed || cut) warn('CSV_UNCLOSED_QUOTE', 'check');
   if (book.truncated) warn('COLUMNS_TRUNCATED', 'check', { limit: LIMITS.columns });
 }
 
@@ -328,11 +343,12 @@ function build(book, plan, options) {
   for (const s of skipped) if (PROBLEMS.has(s.reason)) counts[s.reason] = (counts[s.reason] ?? 0) + 1;
 
   /* Cảnh báo */
-  fileWarnings(book, warn);
+  fileWarnings(book, warn, table.cut);
   if (Object.keys(counts).length) warn('ROWS_UNREADABLE', 'check', { counts });
   if (plan.note) warn(plan.note, 'check');
   if (plan.source === 'inferred') warn('COLUMNS_INFERRED', 'check');
   if (plan.others?.length) warn('OTHER_TABLES', 'check', { sheets: plan.others });
+  if (table.secondTable) warn('OTHER_TABLES', 'check', { sheets: [plan.index] });
   const currency = currencyOf(plan, rows) ?? (flags.currency ? 'OTHER' : null);
   if (currency && currency !== 'VND') warn('FOREIGN_CURRENCY', 'check', { currency });
   if (flags.mdy) warn('DATE_ORDER_SUSPECT', 'check', { count: flags.mdy });
@@ -342,22 +358,33 @@ function build(book, plan, options) {
   if (flags.badBalance) warn('BALANCE_UNREADABLE', 'check', { count: flags.badBalance });
   const feeRows = plan.fees?.length ? known.filter((r) => plan.fees.some((c) => /[1-9]/.test(cellText(r.source.cells[c])))).length : 0;
   if (feeRows) warn('FEE_COLUMNS_IGNORED', 'check', { columns: plan.fees, count: feeRows });
+  const said = statedPeriod(rows), outside = said ? transactions.filter((x) => x.date < said.from || x.date > said.to).length : 0;
+  if (outside) warn('OUTSIDE_PERIOD', 'check', { count: outside, ...said });
+  // Kỳ ghi trong file đã xác nhận ngày, hoặc người dùng đã tự chọn thứ tự, thì không cần nghi nữa.
+  if (!flags.mdy && !plan.dateOrder && (outside || !said) && looksSwapped(transactions.map((x) => x.date))) {
+    if (flags.cellDates) warn('EXCEL_DATES_SUSPECT', 'check', { count: transactions.length });
+    else warn('DATE_ORDER_SUSPECT', 'check', { count: transactions.length });
+  }
+  // "150.000" mở bằng Excel tiếng Anh thành số 150: mọi con số cùng nhỏ đi 1.000 lần nên số dư vẫn khớp.
+  if (transactions.length && [opening ?? 0, closing ?? 0, ...known.flatMap((r) => [r.signed, r.balance ?? 0])].every((x) => Math.abs(x) < 100000)) warn('AMOUNTS_TINY', 'check');
   const limit = tomorrow(options.today);
   const future = transactions.filter((x) => x.date > limit).length;
   if (future) warn('FUTURE_DATES', 'check', { count: future });
-  if (table.afterEnd) warn('ROWS_AFTER_END', balance.closingMatches || balance.method === 'chain' ? 'info' : 'check', { count: table.afterEnd });
+  if (table.afterEnd) warn('ROWS_AFTER_END', !table.secondTable && (balance.closingMatches || balance.method === 'chain') ? 'info' : 'check', { count: table.afterEnd });
   if (balance.status === 'mismatch' || balance.status === 'partial') {
     if (balance.firstMismatch) warn('BALANCE_MISMATCH', 'check', balance.firstMismatch);
     if (balance.closingMatches === false) warn('CLOSING_MISMATCH', 'check', { closing: balance.closing });
     if (balance.totalsMatch === false) warn('TOTALS_MISMATCH', 'check', { totals: balance.totals });
+    if (balance.gaps) warn('NOT_VERIFIED', 'check', { reason: 'BALANCE_GAPS', count: balance.gaps });
   } else if (balance.status === 'unverified' && transactions.length) warn('NOT_VERIFIED', 'check', { reason: balance.reason });
   if (!transactions.length) warn('NO_TRANSACTIONS', 'check');
 
+  delete balance.gaps;
   const user = plan.source === 'user' || plan.source === 'saved';
   const weak = ['date', 'debit', 'credit', 'amount'].some((r) => plan.scores?.[r] !== undefined && plan.scores[r] < 1.5);
   const unsure = Object.keys(counts).length > 0;
   let status = warnings.some((w) => w.level === 'check') ? 'review' : 'ready';
-  if (!transactions.length) status = unsure || states.size || table.records.length || user ? 'mapping' : 'empty';
+  if (!transactions.length) status = unsure || states.size || table.records.length || table.stray || user ? 'mapping' : 'empty';
   else if (!user && (flags.mdy || (counts.DIRECTION_UNKNOWN ?? 0) * 2 > live.length || (balance.status === 'mismatch' && balance.checked && balance.matched * 2 < balance.checked))) status = 'mapping';
   const dates = transactions.map((x) => x.date);
   return {
@@ -376,9 +403,12 @@ function tomorrow(today) {
 
 /** Tài khoản + mã + ngày + số tiền có dấu + số dư. Thiếu mã thì thêm mô tả. */
 export function dedupeKey(account, { code, date, amount, balance, rawDescription }) {
-  const id = code ? fold(code).replace(/\s+/g, '') : `~${fold(rawDescription.slice(0, 200)).replace(/[^a-z0-9]+/g, '')}`;
+  // Excel lưu mã "000123" thành số 123, nên bỏ số 0 ở đầu.
+  let id = code ? fold(code).replace(/\s+/g, '').replace(/^0+(?=\d+$)/, '') : `~${fold(rawDescription).replace(/[^a-z0-9]+/g, '')}`;
   // Máy chủ giới hạn khoá 300 ký tự; một ô mã bất thường không được làm hỏng cả lô nhập.
-  return `sk1|${String(account ?? '').slice(0, 60)}|${id.slice(0, 120)}|${date}|${amount}|${balance ?? ''}`;
+  // Phần bị cắt được thay bằng mã băm, để hai mô tả dài chỉ khác nhau ở cuối không trùng khoá.
+  if (id.length > 120) id = `${id.slice(0, 105)}~${hash(id)}`;
+  return `sk1|${String(account ?? '').slice(0, 60)}|${id}|${date}|${amount}|${balance ?? ''}`;
 }
 
 function checkBalance(items, { plan, bank, opening, closing, totals }) {
@@ -398,10 +428,14 @@ function checkBalance(items, { plan, bank, opening, closing, totals }) {
       firstMismatch: c.first && { row: c.first.row, expected: vnd(c.first.expected), actual: vnd(c.first.actual) },
     });
     out.closingMatches = closing === null ? null : c.last === null ? whole : c.last === closing;
+    // `fromZero`: dòng đầu có số tiền đúng bằng số dư, có thể là số dư mang sang chứ không phải tiền vào.
+    // Dòng nằm ngoài chuỗi số dư (thiếu ô số dư ở đầu hay cuối, file CSV bị cắt giữa dòng) thì chưa ai kiểm.
+    const gaps = out.totalsMatch || whole ? 0 : c.lead + (out.closingMatches ? 0 : c.tail) + (c.fromZero ? 1 : 0);
     if (c.matched === c.checked) {
       // Dòng tổng có thể chỉ là tổng của một trang; chuỗi số dư khép kín là bằng chứng mạnh hơn.
       if (out.closingMatches && opening !== null) out.totalsMatch ||= null;
       out.status = out.closingMatches === false || out.totalsMatch === false ? 'mismatch' : 'verified';
+      if (gaps && out.status === 'verified') Object.assign(out, { status: 'partial', reason: 'BALANCE_GAPS', gaps });
     } else out.status = c.matched / c.checked >= 0.95 ? 'partial' : 'mismatch';
     return out;
   }

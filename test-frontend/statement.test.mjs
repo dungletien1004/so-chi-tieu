@@ -127,9 +127,9 @@ test('inlineStr, chữ nhiều định dạng, tiền tố namespace, không có
   rich[8] = [...rich[8]]; rich[8][6] = { rich: ['CUSTOMER P1 QR ', 'STARBU', ' CKS. DEN: CONG TY A'] };
   expectTx(await parse(xlsx(rich)), f.MB_EXPECTED);
   expectTx(await parse(xlsx(rich, { inline: true })), f.MB_EXPECTED);
-  const plain = [['Ngày', 'Số tiền', 'Số dư', 'Nội dung'], ['01/10/2026', -5, 95, 'a'], ['02/10/2026', 10, 105, 'b']];
+  const plain = [['Ngày', 'Số tiền', 'Số dư', 'Nội dung'], ['01/10/2026', -5000, 95000, 'a'], ['02/10/2026', 10000, 105000, 'b']];
   const r = await parse(xlsx(plain, { refs: false }));
-  expectTx(r, [{ amount: -5, row: 2 }, { amount: 10, row: 3 }]); verified(r, 1);
+  expectTx(r, [{ amount: -5000, row: 2 }, { amount: 10000, row: 3 }]); verified(r, 1);
 });
 
 test('ngày là serial hệ 1900 và 1904', async () => {
@@ -289,9 +289,10 @@ test('tiêu đề đảo nợ/có thì đổi vai theo số dư và nói ra', as
 /* ---------- 10.4 ---------- */
 test('chống trùng khi chồng kỳ, nhập hai lần và hai ly cà phê', async () => {
   const mk = (month, start) => Array.from({ length: 3 }, (_, i) => [`0${i + 1}/${month}/2026 08:00:00`, `0${i + 1}/${month}/2026`, `FT${month}${i}`, '1,000', null, String(start - 1000 * (i + 1)).replace(/(\d)(?=(\d{3})+$)/g, '$1,'), 'an sang', null]);
+  const noPeriod = (rows) => rows.filter((r) => !/^Từ ngày/.test(r[0])); // dữ liệu ở đây nằm ngoài kỳ ghi trong fixture
   const [aug, sep, oct] = [mk('08', 100000), mk('09', 97000), mk('10', 94000)];
-  const a = await parse(xlsx(f.mb([...aug, ...sep], { opening: '100,000', closing: '94,000', totals: ['6,000', '0'] })));
-  const b = await parse(csv(f.mb([...sep, ...oct], { opening: '97,000', closing: '91,000', totals: ['6,000', '0'] })));
+  const a = await parse(xlsx(noPeriod(f.mb([...aug, ...sep], { opening: '100,000', closing: '94,000', totals: ['6,000', '0'] }))));
+  const b = await parse(csv(noPeriod(f.mb([...sep, ...oct], { opening: '97,000', closing: '91,000', totals: ['6,000', '0'] }))));
   verified(a, 6); verified(b, 6);
   assert.equal(new Set([...a.transactions, ...b.transactions].map((x) => x.key)).size, 9);
   const coffee = [['1', '01/10/2026\n5091 - 1', '30,000', '', '970,000', 'ca phe'], ['2', '01/10/2026\n5091 - 2', '30,000', '', '940,000', 'ca phe']];
@@ -374,23 +375,23 @@ test('các trường hợp phụ', async () => {
   r = await run([['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'], [null, 'Số dư cuối kỳ', null, null, '80,000'], ['02/10/2026', 'b', '30,000', null, '80,000'], ['01/10/2026', 'a', null, '10,000', '110,000'], [null, 'Số dư đầu kỳ', null, null, '100,000']]);
   expectTx(r, [{ amount: -30000 }, { amount: 10000 }]); verified(r, 2);
   // Mô tả ở dòng riêng dưới giao dịch
-  r = await run([['Ngày', 'Số GD', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'], ['01-10-26', '7', null, null, '10.000', '10.000'], [null, null, 'TIEN NHA'], ['02-10-26', '8', null, '4.000', null, '6.000'], [null, null, 'MUA SACH']]);
+  r = await run([['Ngày', 'Số GD', 'Diễn giải', 'Ghi nợ', 'Ghi có', 'Số dư'], ['01-10-26', '7', null, null, '10.000', '60.000'], [null, null, 'TIEN NHA'], ['02-10-26', '8', null, '4.000', null, '56.000'], [null, null, 'MUA SACH']]);
   expectTx(r, [{ description: 'TIEN NHA', date: '2026-10-01' }, { description: 'MUA SACH' }]); verified(r, 1);
   // Ngày gộp dọc cho hai giao dịch
-  r = await parse(xlsx([{ name: 'x', merges: ['A2:A3'], rows: [['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'], ['01/10/2026', 'a', '10', null, '90'], [null, 'b', '20', null, '70']] }]));
-  expectTx(r, [{ amount: -10 }, { amount: -20, date: '2026-10-01' }]);
+  r = await parse(xlsx([{ name: 'x', merges: ['A2:A3'], rows: [['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'], ['01/10/2026', 'a', '10.000', null, '90.000'], [null, 'b', '20.000', null, '70.000']] }]));
+  expectTx(r, [{ amount: -10000 }, { amount: -20000, date: '2026-10-01' }]);
   // Tiêu đề gộp ngang, giá trị nằm lệch trong khoảng gộp
-  r = await parse(xlsx([{ name: 'x', merges: ['C1:D1', 'E1:F1'], rows: [['Ngày', 'Nội dung', 'Nợ', null, 'Có', null, 'Số dư'], ['01/10/2026', 'a', null, '10', null, null, '90'], ['02/10/2026', 'b', null, null, null, '20', '110']] }]));
-  expectTx(r, [{ amount: -10 }, { amount: 20 }]); verified(r, 1);
+  r = await parse(xlsx([{ name: 'x', merges: ['C1:D1', 'E1:F1'], rows: [['Ngày', 'Nội dung', 'Nợ', null, 'Có', null, 'Số dư'], ['01/10/2026', 'a', null, '10.000', null, null, '90.000'], ['02/10/2026', 'b', null, null, null, '20.000', '110.000']] }]));
+  expectTx(r, [{ amount: -10000 }, { amount: 20000 }]); verified(r, 1);
   // Tiêu đề hai tầng "Phát sinh" / "Nợ | Có"
-  r = await run([['Ngày', 'Nội dung', 'Phát sinh', null, 'Số dư'], [null, null, 'Nợ', 'Có', null], ['01/10/2026', 'a', '10', null, '90'], ['02/10/2026', 'b', null, '5', '95']]);
-  expectTx(r, [{ amount: -10 }, { amount: 5 }]); verified(r, 1);
+  r = await run([['Ngày', 'Nội dung', 'Phát sinh', null, 'Số dư'], [null, null, 'Nợ', 'Có', null], ['01/10/2026', 'a', '10.000', null, '90.000'], ['02/10/2026', 'b', null, '5.000', '95.000']]);
+  expectTx(r, [{ amount: -10000 }, { amount: 5000 }]); verified(r, 1);
   // Tiêu đề tiếng Anh, "No" là số thứ tự
-  r = await run([['No', 'Date', 'Description', 'Debit', 'Credit', 'Balance'], ['1', '01/10/2026', 'a', '10', null, '90'], ['2', '02/10/2026', 'b', null, '5', '95']]);
-  expectTx(r, [{ amount: -10 }, { amount: 5 }]); verified(r, 1);
+  r = await run([['No', 'Date', 'Description', 'Debit', 'Credit', 'Balance'], ['1', '01/10/2026', 'a', '10.000', null, '90.000'], ['2', '02/10/2026', 'b', null, '5.000', '95.000']]);
+  expectTx(r, [{ amount: -10000 }, { amount: 5000 }]); verified(r, 1);
   // Cột nợ ghi số âm
-  r = await run([['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'], ['01/10/2026', 'a', '-10', null, '90'], ['02/10/2026', 'b', null, '5', '95'], ['03/10/2026', 'c', '-5', null, '90']]);
-  expectTx(r, [{ amount: -10 }, { amount: 5 }, { amount: -5 }]); verified(r, 2);
+  r = await run([['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'], ['01/10/2026', 'a', '-10.000', null, '90.000'], ['02/10/2026', 'b', null, '5.000', '95.000'], ['03/10/2026', 'c', '-5.000', null, '90.000']]);
+  expectTx(r, [{ amount: -10000 }, { amount: 5000 }, { amount: -5000 }]); verified(r, 2);
 });
 
 /* ---------- Giá trị ---------- */
