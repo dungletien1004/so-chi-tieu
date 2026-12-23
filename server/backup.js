@@ -78,7 +78,7 @@ export function checkBackup(body) {
   };
   const names = new Set();
   const uniqueName = ({ value, fields: errors }, scope, message) => {
-    const key = `${scope}:${value.name}`;
+    const key = JSON.stringify([scope, value.name]);
     if (names.has(key)) errors.name ??= message;
     names.add(key);
   };

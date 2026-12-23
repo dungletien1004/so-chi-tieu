@@ -4,7 +4,7 @@ import { today } from '../dates.js';
 import { inTransaction } from '../db.js';
 import { invalid } from '../errors.js';
 import { defaultWallet, findAll, importKeys, inserter, LIVE, nextSortOrder, nowIso } from '../records.js';
-import { checkTransactionBase, MAX_NAME, queryDateRange, requireObject, throwIfInvalid } from '../validate.js';
+import { checkTransactionBase, cleanName, MAX_NAME, queryDateRange, requireObject, throwIfInvalid } from '../validate.js';
 import { getTotalLimit, setTotalLimit } from './budgets.js';
 
 const CSV_COLUMNS = ['date', 'type', 'category', 'amount', 'note', 'wallet', 'to_wallet'];
@@ -72,11 +72,13 @@ function importCsv({ db, body }) {
       const key = (name, type) => `${type}:${name}`;
       const ids = new Map(findAll(db, table).map((r) => [key(r.name, table === 'categories' ? r.type : undefined), r.id]));
       const insert = inserter(db, table);
+      // Hỏi DB một lần cho mỗi type: hỏi lại cho từng mục mới thì file vài chục nghìn tên khác nhau làm server đứng hàng phút.
+      const next = new Map();
       return (name, type) => {
         if (!ids.has(key(name, type))) {
-          ids.set(key(name, type), insert({
-            ...defaults, ...(type && { type }), name, sort_order: nextSortOrder(db, table, type), updated_at: now,
-          }));
+          const sort_order = next.get(type) ?? nextSortOrder(db, table, type);
+          next.set(type, sort_order + 1);
+          ids.set(key(name, type), insert({ ...defaults, ...(type && { type }), name, sort_order, updated_at: now }));
         }
         return ids.get(key(name, type));
       };
@@ -93,7 +95,7 @@ function importCsv({ db, body }) {
         continue;
       }
       const cell = (name) => cells[column[name]] ?? '';
-      const nameCell = (name) => unescapeFormula(cell(name)).trim().normalize('NFC');
+      const nameCell = (name) => cleanName(unescapeFormula(cell(name)));
       const amount = cell('amount').trim();
       const { value, fields } = checkTransactionBase({
         date: cell('date').trim(),

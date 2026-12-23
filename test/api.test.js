@@ -60,11 +60,12 @@ describe('chung', () => {
       await expectError(call('POST', '/api/transactions', body), 400, 'VALIDATION');
     }
     await expectError(call('POST', '/api/categories', { name: 'x'.repeat(2 * 1024 * 1024) }), 413, 'VALIDATION');
-    // Import và restore được phép lớn hơn: 3 MB không còn là 413.
+    // Import được phép lớn hơn: 3 MB không còn là 413.
     assert.notEqual((await call('POST', '/api/import', { csv: 'x'.repeat(3 * 1024 * 1024) })).status, 413);
     await expectError(call('POST', '/api/import', { csv: 'x'.repeat(32 * 1024 * 1024) }), 413, 'VALIDATION');
     // Dù lớn đến đâu client vẫn phải nhận được 413 chứ không bị ngắt kết nối.
-    await expectError(call('POST', '/api/restore', 'x'.repeat(70 * 1024 * 1024)), 413, 'VALIDATION');
+    await expectError(call('POST', '/api/import', 'x'.repeat(70 * 1024 * 1024)), 413, 'VALIDATION');
+    await expectError(call('POST', '/api/restore', 'x'.repeat(129 * 1024 * 1024)), 413, 'VALIDATION');
   });
 
   it('chặn ghi từ Origin lạ, cho phép Origin của chính ứng dụng', async () => {
