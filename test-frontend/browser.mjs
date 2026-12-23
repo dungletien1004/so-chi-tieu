@@ -472,8 +472,8 @@ step('trình duyệt im lặng khi mở sổ: báo lỗi có nút thử lại; s
   await page.close();
 });
 
-step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử lại được', async () => {
-  const host = await staticHost(old);
+/** Sổ bản 1 có 50.000 khoản; trang trả về vẫn giữ kết nối, như một tab chạy bản cũ. */
+async function holdBigV1(host) {
   const first = await open(`${host.url}manifest.webmanifest`);
   await first.run(() => new Promise((ok) => {
     const req = indexedDB.open('sochitieu', 1);
@@ -487,10 +487,18 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
     };
     req.onsuccess = () => { window.held = req.result; ok(); };
   }));
+  return first;
+}
+
+step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử lại được', async () => {
+  const host = await staticHost(old);
+  const first = await holdBigV1(host);
   host.root = NEW;
-  const page = await open(host.url, { before: `${WATCH}
+  const page = await open('about:blank', { before: `${WATCH}
     window.told = [];
     document.addEventListener('DOMContentLoaded', () => document.getElementById('view') && new MutationObserver(() => { const x = document.querySelector('#view .loading')?.textContent; if (x) window.told.push(x); }).observe(document.getElementById('view'), { childList: true }));` });
+  await page.call('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await page.goto(host.url);
   await page.wait('thông báo', () => document.getElementById('view').innerText.includes('đang mở ở một tab khác'));
   await first.close();
   const start = Date.now();
@@ -498,6 +506,7 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
   await ready(page);
   console.log(`    50.000 giao dịch: nâng cấp và mở Tổng quan trong ${Date.now() - start} ms`);
   assert.equal((await api(page, 'wallets'))[0].balance, -(50000 * 50001) / 2);
+  await page.call('Emulation.setCPUThrottlingRate', { rate: 1 });
   const told = await page.run(() => window.told.filter((x) => x.includes('nâng cấp')));
   assert.ok(new Set(told).size > 5, `tiến độ: ${told}`);
   // Ngưỡng rộng gấp nhiều lần số đo thật (xem perf.mjs), chỉ để bắt việc lại đọc cả sổ ở mỗi thao tác.
@@ -511,13 +520,46 @@ step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử l
   assert.deepEqual(page.errors, []);
 });
 
+step('máy rất chậm: đang nâng cấp thì không tab nào báo lỗi oan, tab thứ hai cũng thấy tiến độ', async () => {
+  const host = await staticHost(old);
+  const first = await holdBigV1(host);
+  host.root = NEW;
+  const watch = "window.said = []; document.addEventListener('DOMContentLoaded', () => { const v = document.getElementById('view'); if (v) new MutationObserver(() => window.said.push(v.innerText)).observe(v, { childList: true }); });";
+  const pages = [];
+  for (let i = 0; i < 2; i++) {
+    const page = await open('about:blank', { before: watch });
+    await page.call('Emulation.setCPUThrottlingRate', { rate: 8 });
+    pages.push(page);
+  }
+  const [page, second] = pages;
+  await page.goto(host.url);
+  await page.wait('thông báo', () => document.getElementById('view').innerText.includes('đang mở ở một tab khác'));
+  await page.run(() => { window.said = []; });
+  await first.close();
+  const start = Date.now();
+  await page.click('button', 'Thử lại');
+  await page.wait('đang nâng cấp', () => window.said.some((x) => x.includes('Đang nâng cấp sổ')));
+  await second.goto(host.url);
+  await Promise.all(pages.map(ready));
+  console.log(`    CPU 8×: ${Date.now() - start} ms`);
+  for (const p of pages) {
+    const said = (await p.run(() => window.said)).join('\n');
+    assert.doesNotMatch(said, /chưa mở được sổ|Chưa tải được/);
+    assert.match(said, /Đang nâng cấp sổ/);
+    assert.equal((await api(p, 'wallets'))[0].balance, -(50000 * 50001) / 2);
+    assert.deepEqual(p.errors, []);
+    await p.close();
+  }
+});
+
 try {
   old = publicOf(OLD_COMMITS.v1);
   old2 = publicOf(OLD_COMMITS.v2);
   old3 = publicOf(OLD_COMMITS.v3);
   open = await startChrome();
-  // ONLY=mẫu tên bước: chỉ chạy các bước đó, dùng khi đang sửa một phần.
-  for (const [name, fn] of steps.filter(([n]) => !process.env.ONLY || new RegExp(process.env.ONLY).test(n))) {
+  // ONLY=mẫu tên bước: chỉ chạy các bước đó, dùng khi đang sửa một phần. LAPS=n: lặp lại, để tìm lỗi lúc có lúc không.
+  const chosen = steps.filter(([n]) => !process.env.ONLY || new RegExp(process.env.ONLY).test(n));
+  for (const [name, fn] of Array.from({ length: Number(process.env.LAPS ?? 1) }, () => chosen).flat()) {
     await fn();
     for (const p of [main, server]) if (p) assert.deepEqual(p.errors, [], `lỗi trong console: ${name}`);
     console.log(`✔ ${name}`);

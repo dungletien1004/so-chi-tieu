@@ -14,7 +14,7 @@ export const work = mkdtempSync(join(process.argv[2] ? resolve(process.argv[2]) 
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const cleanup = [];
 
-export async function until(what, fn, ms = 90000) { // rộng tay: máy đang bận thì nâng cấp 50.000 giao dịch mất hàng chục giây
+export async function until(what, fn, ms = 240000) { // rộng tay: máy đang bận mà còn giảm tốc CPU thì nâng cấp 50.000 giao dịch mất hơn một phút
   const end = Date.now() + ms;
   for (;;) {
     const value = await fn();
@@ -84,7 +84,10 @@ export async function startChrome() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     };
-    page.wait = (what, fn, ...args) => until(what, () => page.run(fn, ...args).catch(() => false));
+    page.wait = (what, fn, ...args) => until(what, () => page.run(fn, ...args).catch(() => false)).catch(async (e) => {
+      const shown = await page.run(() => (document.getElementById('view') ?? document.body).innerText.slice(0, 300)).catch((x) => x.message);
+      throw new Error(`${e.message}. Màn hình lúc đó: ${shown}`);
+    });
     page.goto = async (to) => { await call('Page.navigate', { url: to }); await sleep(150); };
     page.click = async (selector, text) => {
       await page.wait(`nút ${selector} ${text ?? ''}`, (s, x) => [...document.querySelectorAll(s)].some((e) => !x || e.textContent.trim() === x), selector, text);
