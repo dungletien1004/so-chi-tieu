@@ -377,7 +377,8 @@ function tomorrow(today) {
 /** Tài khoản + mã + ngày + số tiền có dấu + số dư. Thiếu mã thì thêm mô tả. */
 export function dedupeKey(account, { code, date, amount, balance, rawDescription }) {
   const id = code ? fold(code).replace(/\s+/g, '') : `~${fold(rawDescription.slice(0, 200)).replace(/[^a-z0-9]+/g, '')}`;
-  return `sk1|${account ?? ''}|${id}|${date}|${amount}|${balance ?? ''}`;
+  // Máy chủ giới hạn khoá 300 ký tự; một ô mã bất thường không được làm hỏng cả lô nhập.
+  return `sk1|${String(account ?? '').slice(0, 60)}|${id.slice(0, 120)}|${date}|${amount}|${balance ?? ''}`;
 }
 
 function checkBalance(items, { plan, bank, opening, closing, totals }) {
