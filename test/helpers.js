@@ -48,5 +48,6 @@ export async function expectError(promise, status, code, ...fields) {
   assert.ok(body.error.message);
   if (code === 'VALIDATION') assert.deepEqual(Object.keys(body.error.fields).sort(), fields.sort());
   else assert.ok(!('fields' in body.error));
+  if (code === 'CONFLICT') assert.match(body.error.reason, /^[A-Z_]+$/);
   return body.error;
 }

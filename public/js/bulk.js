@@ -7,7 +7,7 @@ import { t } from './i18n.js';
 import { activeWallets, category, changed, pickable, wallet } from './store.js';
 import { button, emoji, errorText, openDialog, toast } from './ui.js';
 
-export const MAX_PICK = 1000; // giới hạn một lần của API
+export const MAX_PICK = 1000; // API nhận nhiều hơn, nhưng phải tải từng khoản về để hoàn tác được
 const ids = (list) => list.map((x) => x.id);
 const counted = (n) => t('{count} khoản', { count: num(n), n });
 
@@ -32,8 +32,8 @@ async function run(body, done, undo) {
 }
 
 export const bulkDelete = (list) => run({ ids: ids(list), action: 'delete' }, t('Đã chuyển {count} khoản vào thùng rác.', { count: num(list.length), n: list.length }), async () => {
-  let failed = 0;
-  for (const x of list) try { await api.restoreTransaction(x.id); } catch { failed++; }
+  const { affected } = await api.bulkTransactions({ ids: ids(list), action: 'restore', skip_missing: true });
+  const failed = list.length - affected;
   if (failed) throw new Error(t('Còn {n} khoản chưa khôi phục được, xem trong Thùng rác.', { n: failed }));
 });
 

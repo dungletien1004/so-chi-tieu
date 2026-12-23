@@ -1,5 +1,7 @@
 // CSV: dò bảng mã và dấu phân cách rồi tách ô.
 import { LIMITS, StatementError, tooLarge } from './errors.js';
+import { isBlank } from './text.js';
+import { parseAmount, parseDate } from './values.js';
 
 /** Trả `{ text, encoding, guessed }`. `guessed` khi phải dùng bảng mã cũ nên dấu tiếng Việt có thể sai. */
 export function decodeText(bytes) {
@@ -30,8 +32,8 @@ export function looksBinary(text) {
   return bad > head.length * 0.02;
 }
 
-/** Tách ô. `maxRows` để đọc thử. Trả `{ rows, unclosed }`, mỗi dòng là `{ r, cells }`. */
-export function parseCsv(text, delim, maxRows = Infinity) {
+/** Tách ô. `maxRows` để đọc thử, `tick`: xem progress.js. Trả `{ rows, unclosed }`, mỗi dòng là `{ r, cells }`. */
+export async function parseCsv(text, delim, { maxRows = Infinity, tick } = {}) {
   const rows = [];
   let i = 0, r = 0, cells = [], unclosed = false, count = 0, truncated = false;
   const n = text.length;
@@ -49,7 +51,9 @@ export function parseCsv(text, delim, maxRows = Infinity) {
     if (cells.some((c) => c !== '')) rows.push({ r, cells });
     cells = [];
   };
+  let turn = 0;
   while (i <= n && rows.length < maxRows) {
+    if (tick && ++turn % 5000 === 0) { const wait = tick(i / n); if (wait) await wait; }
     if (i === n) { if (cells.length) { push(''); endRow(); } break; }
     if (text[i] === '"') {
       let v = '', at = i + 1;
@@ -83,10 +87,28 @@ export function parseCsv(text, delim, maxRows = Infinity) {
   return { rows, unclosed, truncated };
 }
 
+/**
+ * Chữ được tách theo dấu phẩy có ra một cái bảng không. Chỉ hỏi khi đã không nhận ra tiêu đề hay cột nào, nên chỉ cần một dấu hiệu là đủ:
+ * một dòng có cả ngày lẫn số tiền, hoặc nhiều dòng có cùng số ô. Văn xuôi, nhật ký, mã nguồn thì số dấu phẩy mỗi dòng mỗi khác.
+ */
+export function looksTabular(rows) {
+  const isMoney = (v) => { const a = /\d/.test(v) && parseAmount(v); return !!a && !a.error && !a.none; };
+  const widths = new Map();
+  let seen = 0;
+  for (const row of rows.slice(0, 2000)) {
+    const dated = row.cells.findIndex((v) => parseDate(v)?.date);
+    if (dated >= 0 && row.cells.some((v, c) => c !== dated && isMoney(v))) return true;
+    const n = row.cells.length;
+    if (row.cells.filter((v) => !isBlank(v)).length >= 2) widths.set(n, (widths.get(n) ?? 0) + 1);
+    if (widths.size) seen++; // không tính các dòng chữ đứng trước bảng
+  }
+  return [...widths].some(([n, count]) => (n > 2 ? count >= 2 && count >= seen * 0.5 : count >= 3 && count >= seen * 0.8));
+}
+
 const DELIMS = [',', ';', '\t', '|'];
 
 /** `score(rows)` cho điểm một cách tách; cao hơn là giống sao kê hơn. */
-export function readCsv(bytes, score) {
+export async function readCsv(bytes, score, tick) {
   let { text, encoding, guessed } = decodeText(bytes);
   if (looksBinary(text)) throw new StatementError('UNSUPPORTED_FORMAT', { kind: 'unknown' });
   text = text.replace(/^\ufeff/, '').normalize('NFC');
@@ -98,7 +120,7 @@ export function readCsv(bytes, score) {
     const head = text.slice(0, 200_000);
     let best = -1;
     for (const d of DELIMS) {
-      const { rows } = parseCsv(head, d, 100);
+      const { rows } = await parseCsv(head, d, { maxRows: 100 });
       const widths = new Map();
       for (const x of rows) if (x.cells.length > 1) widths.set(x.cells.length, (widths.get(x.cells.length) ?? 0) + 1);
       const regular = Math.max(0, ...widths.values()) / Math.max(1, rows.length);
@@ -106,6 +128,6 @@ export function readCsv(bytes, score) {
       if (points > best) { best = points; delim = d; }
     }
   }
-  const { rows, unclosed, truncated } = parseCsv(text, delim);
-  return { sheets: [{ name: '', hidden: false, rows, merges: [] }], encoding, guessed: !!guessed, delimiter: delim, unclosed, truncated };
+  const { rows, unclosed, truncated } = await parseCsv(text, delim, { tick });
+  return { sheets: [{ name: '', hidden: false, rows, merges: [] }], encoding, guessed: !!guessed, delimiter: delim, declared: !!directive, unclosed, truncated };
 }

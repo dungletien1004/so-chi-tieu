@@ -33,16 +33,9 @@ const WRITABLE = ['type', 'amount', 'category_id', 'wallet_id', 'to_wallet_id', 
 const bodyOf = (rule) => Object.fromEntries(WRITABLE.map((k) => [k, rule[k]]));
 const later = (a, b) => (a > b ? a : b);
 
-/** POST không nhận resume_from, nên quy tắc mới cần bỏ qua kỳ cũ thì tạo ở trạng thái tạm dừng rồi bật. */
-async function create(body, resume) {
-  if (!resume) return api.createRecurring(body);
-  const made = await api.createRecurring({ ...body, active: false });
-  try { return await api.updateRecurring(made.id, { ...body, active: true, resume_from: resume }); } catch (e) {
-    await api.deleteRecurring(made.id).catch(() => {});
-    throw e;
-  }
-}
-const update = (rule, body, resume) => api.updateRecurring(rule.id, resume ? { ...body, resume_from: resume } : body);
+/** `resume`: bỏ qua các kỳ trước ngày này; undefined thì ghi bù. */
+const create = (body, resume) => api.createRecurring({ ...body, resume_from: resume });
+const update = (rule, body, resume) => api.updateRecurring(rule.id, { ...body, resume_from: resume });
 const SCHEDULE = ['freq', 'interval', 'start_date', 'end_date', 'max_count'];
 /** Sinh ngay kỳ đến hạn hôm nay. Quy tắc đã lưu rồi nên lỗi ở đây chỉ báo, không coi là lưu hỏng. */
 const generate = () => runDue({ force: true }).catch((e) => toast(errorText(e), 'bad'));

@@ -196,6 +196,40 @@ step('khôi phục xong thì lời mời hoàn tác và phần sửa dở của 
   assert.equal(await page.run(() => document.getElementById('quick').value), '');
 });
 
+step('đang nhập sao kê thì không khôi phục hay xoá sạch được, ở tab này lẫn tab khác; nhập xong thì được', async (page, url, mode) => {
+  await api(page, 'createTransaction', entry(await today(page), { note: 'gốc' }));
+  const data = await api(page, 'backup');
+  await page.run(async () => { const { api: live } = await import('./js/api.js'); const real = live.importTransactions; live.importTransactions = async (...a) => { await new Promise((ok) => { window.letGo = ok; }); return real(...a); }; });
+  await go(page, 'nhap-sao-ke');
+  await fill(page, '#bank-text', 'TK 0011xxx234 -50,000 VND luc 05-09-2026 10:15:00. SD 1,950,000 VND. ND: tra tien com');
+  await page.run(() => document.getElementById('bank-text').form.requestSubmit());
+  await page.wait('chọn ví', () => !!document.querySelector('.bank-wallets .btn'));
+  await page.run(() => document.querySelector('.bank-wallets .btn').click());
+  await page.wait('xem trước', () => !!document.getElementById('bank-go'));
+  await page.run(() => { document.getElementById('bank-consent').click(); document.getElementById('bank-go').click(); });
+  await page.wait('đang ghi', () => !!window.letGo);
+  const other = await open(`${url}#/du-lieu`);
+  await ready(other);
+  const attempt = async (p, wipe) => {
+    await p.call('Page.bringToFront');
+    await go(p, 'du-lieu');
+    if (wipe) await p.run(() => document.querySelector('.wipe .btn').click()); else await pickFile(p, 'input[type=file][accept*=json]', 'so.json', JSON.stringify(data));
+    await p.wait('hộp xác nhận', () => !!document.querySelector('dialog[open] .consent input'));
+    await p.run(() => { document.querySelector('dialog[open] .consent input').checked = true; [...document.querySelectorAll('dialog[open] .actions .btn')].at(-1).click(); });
+    await p.wait('báo bận', () => document.querySelector('dialog[open] .form-error:not([hidden])')?.textContent.includes('đang bận'));
+    await p.run(() => document.querySelector('dialog[open] .iconbtn').click());
+    await quiet(p);
+  };
+  for (const p of [page, other]) { await attempt(p, false); if (mode === 'trình duyệt') await attempt(p, true); }
+  await page.run(() => window.letGo());
+  await until('nhập xong', async () => (await count(page)) === 2);
+  await sleep(200);
+  await other.close();
+  await page.call('Page.bringToFront');
+  await restoreByUi(page, data);
+  assert.equal(await count(page), 1);
+});
+
 /* ---------- Ô nhập ---------- */
 step('ô số tiền: gõ từng phím và dán', async (page) => {
   await api(page, 'createTransaction', entry(await today(page)));
@@ -371,6 +405,33 @@ step('rời màn hình trong lúc đang lưu: danh sách vẫn hiện khoản v�
   await go(page, 'giao-dich?all=1');
   await page.wait('khoản hiện ra', () => document.getElementById('view').innerText.includes('88.000'));
 });
+step('rời màn hình trong lúc đang lưu hạn mức: vẫn báo đã lưu và Tổng quan thấy số mới', async (page) => {
+  await api(page, 'createTransaction', entry(await today(page)));
+  await go(page, 'ngan-sach');
+  await page.run(async () => { const { api: live } = await import('./js/api.js'); const real = live.setBudget; live.setBudget = async (...a) => { await new Promise((ok) => setTimeout(ok, 900)); return real(...a); }; });
+  await page.run(() => document.querySelector('.free .chip').click());
+  await page.wait('hộp', () => !!document.querySelector('dialog[open] input.money'));
+  await fill(page, 'dialog[open] input.money', '777k');
+  await page.run(() => document.querySelector('dialog[open] .save').click());
+  await go(page, 'tong-quan');
+  await page.wait('hạn mức hiện ra', () => !!document.querySelector('.mini-budgets') && document.getElementById('toasts').innerText.includes('Đã lưu hạn mức'));
+});
+step('nhập nhanh: số giống năm hay số điện thoại thì Enter chưa lưu mà hỏi lại', async (page) => {
+  await api(page, 'createTransaction', entry(await today(page)));
+  await go(page, 'giao-dich');
+  for (const [text, buttons] of [['quỹ lớp 2025', 2], ['nạp 84912345678', 1]]) {
+    const before = await count(page);
+    await fill(page, '#quick', text);
+    await page.run(() => document.getElementById('quick').form.requestSubmit());
+    await sleep(400);
+    assert.equal(await count(page), before, text);
+    assert.equal(await page.run(() => document.querySelectorAll('.quick-ask button').length), buttons);
+    await page.run(() => [...document.querySelectorAll('.quick-ask button')].at(-1).click());
+    await until('lưu sau khi chọn', async () => (await count(page)) === before + 1);
+    await page.wait('ô trống lại', () => !document.getElementById('quick').value);
+  }
+  assert.deepEqual((await api(page, 'transactions')).items.slice(0, 2).map((x) => x.amount), [84912345678, 2025]);
+});
 step('localStorage từ chối ghi: đóng lời nhắc thì nó không hiện lại', async (page) => {
   const got = await page.run(async () => {
     const { readSetting, writeSetting } = await import('./js/settings.js');
@@ -483,14 +544,14 @@ step('số trên Tổng quan, Ngân sách, Ví, Giao dịch khớp với API tr�
 step('service worker: trang khác trong cùng địa chỉ không bị thay bằng sổ; cập nhật ở tab này không làm mất form ở tab kia', async () => {
   const root = join(work, `ban-${Date.now()}`);
   cpSync(NEW, root, { recursive: true });
-  writeFileSync(join(root, 'gioi-thieu.html'), '<!doctype html><title>Giới thiệu</title><h1>Trang giới thiệu</h1>');
+  writeFileSync(join(root, 'trang-la.html'), '<!doctype html><title>Trang lạ</title><h1>Trang lạ</h1>');
   const host = await staticHost(root);
   const a = await open(host.url);
   await ready(a);
   await a.wait('service worker', () => !!navigator.serviceWorker.controller);
-  await a.goto(`${host.url}gioi-thieu.html`);
-  assert.equal(await a.run(() => document.title), 'Giới thiệu');
-  assert.deepEqual(await a.run(async () => { const out = []; for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (r.url.includes('/api/') || r.url.includes('gioi-thieu')) out.push(r.url); return out; }), []);
+  await a.goto(`${host.url}trang-la.html`);
+  assert.equal(await a.run(() => document.title), 'Trang lạ');
+  assert.deepEqual(await a.run(async () => { const out = []; for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (r.url.includes('/api/') || r.url.includes('trang-la')) out.push(r.url); return out; }), []);
   await a.goto(host.url);
   await ready(a);
   await api(a, 'createTransaction', entry(await today(a)));

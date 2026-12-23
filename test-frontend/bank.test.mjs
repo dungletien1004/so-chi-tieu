@@ -39,7 +39,7 @@ test('mọi mã trong docs/STATEMENT.md có câu chữ, và câu tiếng Việt 
   for (const { code, more, text } of rows) {
     if (code === 'NO_HTML_PARSER') continue; // tự chạy lại ở luồng chính, không bao giờ hiện
     const has = (i) => sections[i].includes(`| \`${code}\`${more}| ${text} |`);
-    if (has(0)) assert.equal(errorInfo(code, { kind: /zip/.test(more) ? 'zip' : 'unknown' }).text, text);
+    if (has(0)) assert.equal(errorInfo(code, { kind: /kind: '(\w+)'/.exec(more)?.[1] ?? 'unknown' }).text, text);
     else if (has(1)) assert.match(warningText({ code, ...params, reason: /'(\w+)'/.exec(more)?.[1] }), shape(text), code);
     else if (has(2)) assert.equal(reasonText(code), text);
     else assert.equal(messageReason(code), text);
@@ -195,20 +195,21 @@ test('ghi một lô rồi hoàn tác: chỉ đụng đúng các khoản của l�
   assert.deepEqual([after.existing.size, after.deleted.size], [4, 4]);
 });
 
-test('lô trên 5.000 khoản: chia lượt, mã đúng, lượt sau hỏng thì gỡ hết', async () => {
+test('lô lớn là một lượt ghi nguyên tử; mất câu trả lời thì tự tìm lại và gỡ hết', async () => {
   const { api, bank, other } = await book();
   const items = manyItems(6000, bank, other.id);
   const seen = [];
   const done = await commit(api, bank, { items, changes: [], force: false }, (n, all) => seen.push([n, all]));
-  assert.deepEqual([done.imported, new Set(done.ids).size, seen], [6000, 6000, [[0, 6000], [5000, 6000]]]);
+  assert.deepEqual([done.imported, new Set(done.ids).size, seen[0], seen.at(-1)], [6000, 6000, [0, 6000], [6000, 6000]]);
+  assert.ok(seen.length > 3 && seen.every(([n], i) => !i || n > seen[i - 1][0]), 'tiến độ tăng dần');
   const all = await loadBook(api, '2026-01-01', '2026-12-31');
   assert.deepEqual(new Set(all.map((x) => x.id)), new Set(done.ids));
   await undoBatch(api, done);
   assert.equal((await api.transactions({ limit: 1 })).total, 0);
 
-  // Lượt thứ hai ghi xong rồi mới mất liên lạc: không được để lại nửa lô.
+  // Ghi xong rồi mới mất liên lạc: không được để lại gì.
   let calls = 0;
-  const flaky = { ...api, importTransactions: async (...a) => { const r = await api.importTransactions(...a); if (++calls === 2) throw new ApiError('mất mạng'); return r; } };
+  const flaky = { ...api, importTransactions: async (...a) => { const r = await api.importTransactions(...a); if (++calls === 1) throw new ApiError('mất mạng'); return r; } };
   await assert.rejects(commit(flaky, bank, { items, changes: [], force: true }), (e) => e.message === 'mất mạng' && e.left === null);
   assert.equal((await api.transactions({ limit: 1 })).total, 0);
 
@@ -250,4 +251,27 @@ test('nhập lại bằng force: chỉ khoản đã xoá quay lại, khoản đa
   assert.deepEqual([again.imported, again.skipped, again.ids.length], [1, 2, 1]);
   await undoBatch(api, again);
   assert.deepEqual((await api.transactions({})).items.map((x) => x.id).sort(), first.ids.slice(1).sort());
+});
+
+test('sổ bị thay giữa hai lượt ghi: dừng ngay, không ghi, không gỡ, không trả lại gì ở sổ mới', async () => {
+  const wrote = [];
+  let replaced = false;
+  const after = (n) => { if (wrote.length === n) replaced = true; };
+  const note = (name) => async (...args) => { wrote.push([name, replaced, args[0]]); after(limit); return name === 'importTransactions' ? { imported: 1, skipped: 0, ids: [9] } : {}; };
+  let limit = 1;
+  const fake = { updateTransaction: note('updateTransaction'), importTransactions: note('importTransactions'), bulkTransactions: note('bulkTransactions'), transactions: async () => ({ items: [], total: 0 }) };
+  const same = async () => !replaced;
+  const work = { items: [{ import_key: 'a', date: '2026-01-01' }], changes: [{ id: 1, body: {}, before: {} }, { id: 2, body: {}, before: {} }], force: false };
+  for (limit of [1, 2]) {
+    wrote.length = 0; replaced = false;
+    await assert.rejects(commit(fake, 1, work, () => {}, same), (e) => e.code === 'BOOK_CHANGED' && !e.left);
+    assert.deepEqual([wrote.length, wrote.some((x) => x[1])], [limit, false]);
+  }
+  // Lượt ghi hỏng vì mạng, và sổ bị thay trước khi kịp gỡ.
+  wrote.length = 0; replaced = false; limit = 99;
+  await assert.rejects(commit({ ...fake, importTransactions: async () => { replaced = true; throw new Error('mất mạng'); } }, 1, work, () => {}, same), (e) => e.code === 'BOOK_CHANGED' && e.left === null);
+  assert.equal(wrote.some((x) => x[1]), false);
+  wrote.length = 0; replaced = false; limit = 1;
+  await assert.rejects(undoBatch(fake, { ids: [1], changes: work.changes }, same), (e) => e.code === 'BOOK_CHANGED');
+  assert.equal(wrote.length, 1);
 });

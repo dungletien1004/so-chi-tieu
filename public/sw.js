@@ -1,11 +1,14 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = '6f7675946c49';
+const VERSION = '62d6b7aae224';
 const SHELL = [
   './',
+  './about.html',
   './css/app.css',
   './css/bank.css',
+  './css/gioi-thieu.css',
   './fonts/baloo700.woff2',
+  './gioi-thieu.html',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -25,6 +28,7 @@ const SHELL = [
   './js/bank/rows.js',
   './js/bank/texts.js',
   './js/bank/worker.js',
+  './js/booklock.js',
   './js/bulk.js',
   './js/cache.js',
   './js/charts-scale.js',
@@ -54,6 +58,7 @@ const SHELL = [
   './js/prefs.js',
   './js/quick.js',
   './js/quickparse.js',
+  './js/reasons.js',
   './js/recurform.js',
   './js/reorder.js',
   './js/sample.js',
@@ -68,6 +73,7 @@ const SHELL = [
   './js/statement/html.js',
   './js/statement/index.js',
   './js/statement/message.js',
+  './js/statement/progress.js',
   './js/statement/reconcile.js',
   './js/statement/table.js',
   './js/statement/text.js',
@@ -98,6 +104,8 @@ const SHELL = [
   './manifest.webmanifest',
 ];
 const CACHE = `sochitieu-${VERSION}`;
+// Các trang tĩnh đứng riêng. Mọi lượt điều hướng khác đều mở ứng dụng.
+const PAGES = ['gioi-thieu', 'about'];
 
 self.addEventListener('install', (e) => {
   // cache: 'reload' để không lấy nhầm bản cũ từ HTTP cache.
@@ -119,9 +127,35 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
   const path = url.pathname.slice(scope.pathname.length);
   if (path === 'api' || path.startsWith('api/')) return; // dữ liệu không bao giờ qua cache
-  // Sổ chỉ nằm ở './' (mọi màn hình dùng hash). Trang khác cùng địa chỉ, như trang giới thiệu, phải lấy đúng trang đó; mất mạng mới mở sổ thay.
+  // Ảnh của trang giới thiệu không nằm trong SHELL: tải từ mạng, giữ lại một bản cho lần mở sau khi mất mạng.
+  if (path.startsWith('anh/')) { e.respondWith(picture(e.request)); return; }
+  const page = path.replace(/\.html$/, ''); // có host bỏ đuôi .html
   const opening = e.request.mode === 'navigate';
-  const key = opening && (path === '' || path === 'index.html') ? './' : e.request;
-  e.respondWith(caches.open(CACHE).then(async (c) => (await c.match(key, { ignoreSearch: true }))
-    || fetch(e.request).catch(async (err) => { const book = opening && await c.match('./'); if (book) return book; throw err; })));
+  // Sổ chỉ nằm ở './' (mọi màn hình dùng hash). Trang lạ cùng địa chỉ thì lấy đúng trang đó từ mạng; mất mạng mới mở sổ thay.
+  const key = !opening ? e.request : PAGES.includes(page) ? `./${page}.html` : page === '' || page === 'index' ? './' : e.request;
+  e.respondWith(caches.open(CACHE).then(async (c) => {
+    const hit = await c.match(key, { ignoreSearch: true });
+    if (hit) return plain(hit);
+    try { return await fetch(e.request); } catch (err) {
+      const book = opening && await c.match('./');
+      if (book) return plain(book);
+      throw err;
+    }
+  }));
 });
+
+/** Host chuyển /about.html sang /about thì bản trong cache mang dấu "redirected", và trình duyệt từ chối dùng nó cho lượt điều hướng. */
+const plain = (res) => (res.redirected ? new Response(res.body, { status: res.status, headers: res.headers }) : res);
+
+async function picture(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    const res = await fetch(request);
+    if (res.ok) await cache.put(request, res.clone());
+    return res;
+  } catch (err) {
+    const hit = await cache.match(request, { ignoreSearch: true });
+    if (hit) return hit;
+    throw err;
+  }
+}

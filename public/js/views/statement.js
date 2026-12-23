@@ -1,6 +1,7 @@
 // Nhập sao kê ngân hàng: chọn file hoặc dán tin -> chọn ví -> (ghép cột tay) -> xem trước -> ghi cả lô -> hoàn tác được.
 // Trạng thái nằm ngoài DOM, theo từng sổ: đổi ngôn ngữ, sang màn hình khác rồi quay lại, hay tab khác vừa ghi gì đó đều không làm mất việc đang làm.
 import { api, inSample } from '../api.js';
+import { holdBook } from '../booklock.js';
 import { batchReader, checkKeys, commit, loadBook, undoBatch } from '../bank/commit.js';
 import { createGuess, createMemory, forgetBank } from '../bank/learn.js';
 import { mapper } from '../bank/mapper.js';
@@ -50,10 +51,15 @@ function reset() {
 const restart = () => { reset(); paint(); };
 
 /* ---------- Đọc file ---------- */
+/** Sửa thẳng thanh đang hiện, không vẽ lại cả bước. */
+function showProgress(part) {
+  const bar = document.getElementById('bank-progress');
+  if (bar) bar.value = part;
+}
 /** Chạy một việc đọc; huỷ hoặc bị việc mới hơn thay thì trả null. */
 async function read(options, { quiet = false } = {}) {
   s.job?.cancel();
-  const job = (s.job = readStatement(s.file.bytes, { ...options, today: today() }));
+  const job = (s.job = readStatement(s.file.bytes, { ...options, today: today() }, showProgress));
   const mine = s;
   if (!quiet) goto('reading');
   try {
@@ -123,6 +129,7 @@ async function accept(result) {
   if (!result.transactions.length) { goto('empty'); return; }
   await compare();
 }
+const breath = () => new Promise((ok) => setTimeout(ok));
 /** So với sổ rồi dựng các dòng xem trước. */
 async function compare({ keep = false, move = true } = {}) {
   const run = (s.run = {});
@@ -138,9 +145,13 @@ async function compare({ keep = false, move = true } = {}) {
     const categories = allCategories();
     const unsure = ['expense', 'income'].map((type) => otherCategory(type)?.id).filter(Boolean);
     const guess = createGuess({ learned: s.memory.learned(), categories, past, unsure });
+    await breath(); // dựng dòng rồi vẽ: hai việc nặng, đừng dồn vào một nhịp
+    if (s.run !== run) return;
     const rows = buildRows(txs, { wallet: s.walletId, existing, deleted, undone: s.undone, book, guess });
     // Dán tin: đổi ngày hoặc chiều tiền thì so lại, nhưng giữ những gì người dùng đã chọn cho các dòng khác.
     if (keep) for (const [i, old] of s.rows.entries()) if (old.type === rows[i].type && ['user', 'group'].includes(old.how)) Object.assign(rows[i], { choice: old.choice, how: old.how });
+    await breath();
+    if (s.run !== run) return;
     Object.assign(s, { rows, wallets, bookKnown: book !== null, step: 'review', problem: '' });
     paint({ move });
   } catch (e) {
@@ -166,30 +177,33 @@ async function ensureOther(type) {
 
 /* ---------- Ghi vào sổ ---------- */
 /** Khôi phục file sao lưu hoặc xoá sạch (kể cả từ tab khác) làm mã ví, mã khoản đang nhớ trỏ sang thứ khác. `uid` của ví thì không bao giờ trùng. */
-async function sameBook(id, uid) {
-  if ((await api.wallets()).some((w) => w.id === id && w.uid === uid)) return true;
-  toast(t('Sổ đã được thay bằng dữ liệu khác nên không làm tiếp được với lô này.'), 'bad');
-  return false;
-}
+const sameBook = (book, id, uid) => async () => (await book.wallets()).some((w) => w.id === id && w.uid === uid);
+const sayReplaced = () => toast(t('Sổ đã được thay bằng dữ liệu khác nên không làm tiếp được với lô này.'), 'bad');
 async function save() {
   const mine = s;
+  const book = api;
+  const same = sameBook(book, s.walletId, s.walletUid);
   const chosen = s.rows.filter((r) => r.on && r.state !== 'live');
   const need = new Set(chosen.filter((r) => !r.choice && !r.merge).map((r) => r.type));
   goto('saving', { progress: null, problem: '' });
   let done;
   try {
-    if (!await sameBook(s.walletId, s.walletUid)) { restart(); return; }
-    const fallback = {};
-    for (const type of need) fallback[type] = await ensureOther(type);
-    const work = toImport(s.rows, s.walletId, fallback);
-    done = await commit(api, s.walletId, work, (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') paint({ move: false }); });
-    mine.fallback = fallback;
+    done = await holdBook(async () => {
+      const fallback = {};
+      for (const type of need) {
+        if (!await same()) throw Object.assign(new Error('Sổ đã được thay.'), { code: 'BOOK_CHANGED' });
+        fallback[type] = await ensureOther(type);
+      }
+      mine.fallback = fallback;
+      return commit(book, mine.walletId, toImport(mine.rows, mine.walletId, fallback), (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') paint({ move: false }); }, same);
+    });
   } catch (e) {
+    if (e.code === 'BOOK_CHANGED') { sayReplaced(); if (mine === s) restart(); else mine.step = 'start'; changed(); return; }
     if (e.name !== 'ApiError') console.error(e);
     if (e.left) addBatch(mine, { ids: e.left.ids, changes: e.left.changes, imported: e.left.ids.length, partial: true });
     mine.problem = `${e.left ? t('Ghi dở dang rồi gặp lỗi. Phần đã ghi nằm trong mục “Đã nhập trong phiên này”; hãy bấm Hoàn tác ở đó rồi nhập lại.') : t('Chưa nhập được. Sổ vẫn như trước khi bấm Nhập.')} ${errorText(e)}`;
     // Khoá của phần đã ghi rồi gỡ vẫn được sổ ghi nhớ, nên lần bấm lại phải nói rõ là nhập lại; khoá đang có giao dịch thì vẫn được bỏ qua.
-    for (const r of chosen) { r.force = true; if (!e.left) mine.undone.add(r.tx.key); }
+    if (e.code !== 'BUSY') for (const r of chosen) { r.force = true; if (!e.left) mine.undone.add(r.tx.key); }
     mine.step = 'review';
     if (mine === s) paint();
     changed();
@@ -233,10 +247,13 @@ function remember(chosen) {
 async function undo(batch, btn) {
   const err = await busy(btn, t('Đang hoàn tác…'), async () => {
     try {
-      if (!await sameBook(batch.wallet_id, batch.uid)) { s.batches = s.batches.filter((b) => b !== batch); return 'gone'; }
-      await undoBatch(api, batch);
+      await holdBook(() => undoBatch(api, batch, sameBook(api, batch.wallet_id, batch.uid)));
       return null;
-    } catch (e) { if (e.name !== 'ApiError') console.error(e); return e; }
+    } catch (e) {
+      if (e.code === 'BOOK_CHANGED') { sayReplaced(); s.batches = s.batches.filter((b) => b !== batch); return 'gone'; }
+      if (e.name !== 'ApiError') console.error(e);
+      return e;
+    }
   });
   if (err === undefined) return; // đang chạy rồi
   if (err === 'gone') { changed(); return; }
@@ -335,10 +352,9 @@ const start = () => {
 
 const reading = () => {
   const wait = h('p', { class: 'hint' }, t('Đang đọc…'));
-  // Thư viện không báo phần trăm nên không vẽ con số giả; chỉ nói rõ khi việc này lâu hơn bình thường.
   setTimeout(() => { if (wait.isConnected) wait.textContent = t('File lớn nên cần thêm vài giây. Bạn vẫn dùng được các màn hình khác.'); }, 2500);
   return h('section', { class: 'card stack bank-wait' }, title(s.source === 'text' ? t('Đang so với sổ của bạn') : t('Đang đọc {name}', { name: s.file?.name ?? '' })),
-    h('progress', { 'aria-label': t('Đang đọc…') }), h('div', { role: 'status' }, wait), crumbs(button(t('Huỷ'), restart, '', { id: 'bank-cancel' })));
+    h('progress', { id: 'bank-progress', 'aria-label': t('Đang đọc…') }), h('div', { role: 'status' }, wait), crumbs(button(t('Huỷ'), restart, '', { id: 'bank-cancel' })));
 };
 
 const errorStep = () => {
@@ -442,7 +458,7 @@ async function reread(mapping) {
 
 const saving = () => {
   const p = s.progress;
-  return h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), h('progress', p?.all ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
+  return h('section', { class: 'card stack bank-wait' }, title(t('Đang ghi vào sổ')), h('progress', p?.n ? { max: String(p.all), value: p.n, 'aria-label': t('Đang ghi vào sổ') } : { 'aria-label': t('Đang ghi vào sổ') }),
     h('p', { class: 'hint', role: 'status' }, p?.all > 5000 ? t('{n} trên {all} khoản. Đừng đóng trang này.', { n: num(p.n), all: num(p.all) }) : t('Chờ một chút…')));
 };
 

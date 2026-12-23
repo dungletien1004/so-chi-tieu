@@ -258,6 +258,63 @@ test('không phải sao kê: trả lưới xem trước và gợi ý thay vì n�
   assert.deepEqual(r.preview[0].rows[2], { row: 3, cells: ['Lê Văn An', '8', '9'] });
 });
 
+test('file chữ không phải bảng: báo lỗi có mã thay vì mở màn hình ghép cột', async () => {
+  const text = (s) => new TextEncoder().encode(s);
+  const junk = {
+    'văn xuôi': 'Hôm nay trời đẹp, tôi đi chợ.\nMua rau, cá, thịt, và ít hoa.\nVề nhà nấu ăn.\nBuổi tối đọc sách, nghe nhạc, rồi đi ngủ sớm.\nNgày mai lại đi làm.\n',
+    'một dòng': 'xin chào', 'mã nguồn': 'import { a, b } from "x";\nfunction f(a, b, c) {\n  const x = [1, 2, 3, 4];\n  return g(a);\n}\n// hết\nexport default f;\n',
+    JSON: JSON.stringify({ name: 'x', list: [1, 2, { a: 'b' }], deep: { x: 1, y: [true, null] } }, null, 2), 'JSON một dòng': '{"a":1,"b":[1,2,3],"c":"x"}',
+    'nhật ký': '2026-10-01 10:00:00 INFO start\n2026-10-01 10:00:01 WARN disk, 80% full, retry\n2026-10-01 10:00:02 INFO done\n', markdown: '# Tiêu đề\n\n- một\n- hai, ba\n\nĐoạn văn, có dấu phẩy.\n',
+    'danh sách một cột': 'an\nbinh\ncuc\ndung\n', 'tin nhắn': 'TK 101 -50,000VND 05/10/2026. SD 1,000,000VND. ND pho\n\nTK 101 +2,000,000VND 06/10/2026. SD 3,000,000VND\n',
+  };
+  for (const [name, s] of Object.entries(junk)) await assert.rejects(parse(text(s)), (e) => e.code === 'UNSUPPORTED_FORMAT' && e.detail.kind === 'text', name);
+  // Người dùng đã tự ghép cột thì không chặn.
+  assert.equal((await parse(text(junk['danh sách một cột']), { mapping: { columns: { date: 0, amount: 1 } } })).status, 'mapping');
+});
+
+test('CSV lệch chuẩn nhưng vẫn là bảng thì không bị từ chối', async () => {
+  const text = (s) => new TextEncoder().encode(s);
+  const odd = {
+    'tiêu đề lạ, một giao dịch': 'Bao cao\nMoc,Dien giai,Con so\n01/10/2026,x,"50,000"\n',
+    'không tiêu đề, không ngày': 'a,b,c\nd,e,f\n', 'số ô mỗi dòng mỗi khác nhưng có ngày và tiền': 'x\n01/10/2026,"1,000"\n02/10/2026,"2,000",ghi chu\n03/10/2026,"3,000",a,b\n',
+    'nhiều dòng thông tin trước bảng': `${'Dong thong tin rat dai khong co dau phan cach\n'.repeat(30)}P;Q;R;S\n1;2;3;4\n5;6;7;8\n`,
+    'khai sẵn dấu phân cách': 'sep=;\nmot dong chu\n', 'hai cột': 'Ma,Con so\nA1,5\nA2,6\nA3,7\n', 'chỉ nhận ra vài tên cột': 'Ngày,Nội dung\nhôm qua,mua rau\n',
+    'dòng bị thiếu ô cuối': 'c1,c2,c3,c4\n1,2,3,4\n1,2,3\n1,2,3,4\n1,2\n1,2,3,4\n',
+  };
+  for (const [name, s] of Object.entries(odd)) assert.equal((await parse(text(s))).status, 'mapping', name);
+});
+
+test('tiến độ tăng dần tới 1 và không đổi kết quả; huỷ được ở từng giai đoạn', async () => {
+  const rows = [['Ngày giao dịch', 'Số tiền ghi nợ', 'Số tiền ghi có', 'Số dư', 'Nội dung']];
+  let left = 1e9;
+  for (let i = 0; i < 20000; i++) { left -= 1000; rows.push(['01/10/2026', 1000, '', left, `khoản ${i}`]); }
+  for (const [name, bytes, stages] of [['xlsx', xlsx(rows), ['unzip', 'cells', 'rows']], ['csv', csv(rows), ['cells', 'rows']]]) {
+    const seen = [];
+    const r = await parse(bytes, { onProgress: (n, stage) => seen.push([n, stage]) });
+    assert.deepEqual(r, await parse(bytes), name);
+    assert.ok(seen.length > 10 && seen.length < 200, `${name}: ${seen.length} lần báo`);
+    assert.ok(seen.every(([n], i) => n > (seen[i - 1]?.[0] ?? 0)), `${name}: phải tăng dần`);
+    assert.equal(seen.at(-1)[0], 1);
+    assert.deepEqual([...new Set(seen.map((x) => x[1]))].sort(), [...stages].sort());
+    for (const at of [0.01, 0.3, 0.8]) {
+      const ctl = new AbortController();
+      let last = 0;
+      await assert.rejects(parse(bytes, { signal: ctl.signal, onProgress: (n) => { last = n; if (n >= at) ctl.abort(); } }), { name: 'AbortError' });
+      assert.ok(last < 1 && last < at + 0.3, `${name} dừng ở ${last}`);
+    }
+    // Bấm Huỷ từ bên ngoài khi thư viện đang chạy ở cùng luồng.
+    const ctl = new AbortController();
+    const job = parse(bytes, { signal: ctl.signal });
+    setTimeout(() => ctl.abort(), 1);
+    await assert.rejects(job, { name: 'AbortError' });
+    await assert.rejects(parse(bytes, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  }
+  const swapped = [rows[0], ...rows.slice(1, 200).map((x) => [x[0], '', x[1], x[3], x[4]])]; // phải dựng lại nhiều lần: tiến độ vẫn không lùi
+  const seen = [];
+  await parse(csv(swapped), { onProgress: (n) => seen.push(n) });
+  assert.ok(seen.every((n, i) => !i || n > seen[i - 1]) && seen.at(-1) === 1);
+});
+
 test('một số dư bị sửa: chỉ ra dòng lệch đầu tiên, không báo sẵn sàng', async () => {
   const rows = f.MB_ROWS.map((r) => [...r]);
   rows[1][5] = '2,950,001';

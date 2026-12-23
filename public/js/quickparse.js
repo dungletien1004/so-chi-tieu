@@ -23,7 +23,11 @@ const TERM = new RegExp(
 
 const toNumber = (s) => (/^\d{1,3}([.,]\d{3})+$/.test(s) ? Number(s.replace(/[.,]/g, '')) : Number(s.replace(',', '.')));
 
-/** Một số hạng bắt đầu đúng tại `at`, hoặc null. `rank`: 4 = chắc chắn là tiền, 2 = "5m", 1 = số trần, 0 = số lẻ không đơn vị. */
+/** Số trần giống năm (2025) hoặc giống số điện thoại, mã đơn (84912345678): có thể là tiền nhưng phải hỏi lại. 2.000 ₫ gửi xe thì là tiền. */
+const likeYear = (n) => n >= 1900 && n <= 2100 && n % 500 !== 0;
+const likeCode = (digits) => digits.length >= 8 && !digits.endsWith('000');
+
+/** Một số hạng bắt đầu đúng tại `at`, hoặc null. `rank`: 4 = chắc chắn là tiền, 2 = "5m", 1 = số trần, 0.5 = số trần đáng ngờ, 0 = số lẻ không đơn vị. */
 function term(low, at) {
   TERM.lastIndex = at;
   const m = TERM.exec(low);
@@ -40,7 +44,7 @@ function term(low, at) {
   if (half) value += size / 2;
   const whole = Math.round(value);
   const decimal = !unit && Math.abs(whole - value) > 1e-9;
-  const rank = decimal ? 0 : unit === 'm' ? 2 : unit || currency || /[.,]/.test(digits) ? 4 : 1;
+  const rank = decimal ? 0 : unit === 'm' ? 2 : unit || currency || /[.,]/.test(digits) ? 4 : likeYear(whole) || likeCode(digits) ? 0.5 : 1;
   // "3x15k" là phép nhân, "40x60" thì là kích thước.
   if (times && rank < 4) return null;
   return { value: whole * (times ? Number(times) : 1), rank, end: at + all.length };
@@ -115,6 +119,9 @@ const EN = [
     .map((name, i) => lastWeekday(`(?:last |on )?(?:${name})`, i)),
 ];
 const pad = (n) => String(n).padStart(2, '0');
+// "1/2 kg thịt", "3/4 con gà" là phân số chứ không phải ngày.
+const PART = new RegExp(`^\\s?(?:kg|ký|kí|ky|lạng|lang|cân|can|gram|g|lít|lit|l|ml|mét|met|m|con|cái|cai|quả|trái|ổ|phần|phan|chai|hộp|hop|thùng|thung|gói|goi|bịch|bich|lon|tô|ly|miếng|mieng|suất|suat|buồng|chỉ|giá|gia|tiền|tháng|thang|ngày|ngay|năm|lb|lbs|oz|pounds?|cups?|dozen|packs?|off|price)${R}`, 'u');
+const isPart = (m, low) => /^(?:1\/[234]|2\/3|3\/4)$/.test(m[0]) && PART.test(low.slice(m.index + m[0].length));
 
 function dayMonth(m, today, lang) {
   let [, d, mo, y] = m;
@@ -127,7 +134,8 @@ function dayMonth(m, today, lang) {
 }
 
 function findDate(low, today, lang) {
-  const m = new RegExp(`(?<![\\d/.,\\p{L}])(?:(?:ngày|ngay|hôm|hom|on) )?(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?(?!/)${R}`, 'u').exec(low);
+  const dm = new RegExp(`(?<![\\d/.,\\p{L}])(?:(?:ngày|ngay|hôm|hom|on) )?(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?(?!/)${R}`, 'gu');
+  const m = [...low.matchAll(dm)].find((x) => !isPart(x, low));
   const date = m && dayMonth(m, today, lang);
   if (date && isDate(date)) return { date, from: m.index, end: m.index + m[0].length };
   for (const [re, get] of lang === 'en' ? [...EN, ...VI] : VI) {
@@ -141,6 +149,7 @@ function findDate(low, today, lang) {
  * Trả về { amount, small, more, sign, date, note, problem }.
  * - amount: số nguyên hoặc null; problem: '' | 'none' (chưa thấy số tiền) | 'decimal' (số lẻ không đơn vị) | 'max'.
  * - small: số trần dưới 1.000 với VND. Người dùng phải tự chọn có nhân 1.000 hay không.
+ * - ask: các hệ số để hỏi "Ý bạn là", rỗng khi không cần hỏi: số nhỏ và số giống năm hỏi [1000, 1], số giống số điện thoại chỉ hỏi [1].
  * - more: có nhiều số tiền rõ ràng, đang lấy số đầu tiên.
  * - sign: '+' thu, '-' chi, '' không ghi. date: null nếu không nhắc tới ngày.
  */
@@ -154,7 +163,8 @@ export function parseQuick(text, { today, lang = 'vi', currency = 'VND' }) {
   if (day) low = low.slice(0, day.from) + ' '.repeat(day.end - day.from) + low.slice(day.end);
 
   const found = amounts(low).filter((x) => x.value > 0 || x.rank === 0);
-  const out = { amount: null, small: false, more: false, sign: '', date: day?.date ?? null, note: '', problem: 'none' };
+  if (currency !== 'VND') for (const x of found) if (x.rank === 0.5 && x.value <= 2100) x.rank = 1; // 2.025 USD là số tiền bình thường
+  const out = { amount: null, small: false, ask: [], more: false, sign: '', date: day?.date ?? null, note: '', problem: 'none' };
   if (found.length) {
     const { hit, more } = pick(found);
     if (hit.rank === 0) out.problem = 'decimal';
@@ -162,7 +172,12 @@ export function parseQuick(text, { today, lang = 'vi', currency = 'VND' }) {
       spans.push(hit);
       out.sign = hit.sign;
       if (hit.value > MAX_AMOUNT) out.problem = 'max';
-      else Object.assign(out, { amount: hit.value, more, problem: '', small: currency === 'VND' && hit.rank === 1 && hit.value < 1000 });
+      else {
+        const vnd = currency === 'VND';
+        const small = vnd && hit.rank === 1 && hit.value < 1000;
+        const year = hit.rank === 0.5 && hit.value <= 2100;
+        Object.assign(out, { amount: hit.value, more, problem: '', small, ask: small || (year && vnd) ? [1000, 1] : hit.rank === 0.5 && !year ? [1] : [] });
+      }
     }
   }
   let note = '';

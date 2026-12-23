@@ -19,11 +19,12 @@ export function attr(tag, name) {
 
 const local = (name) => { const i = name.indexOf(':'); return i < 0 ? name : name.slice(i + 1); };
 
-/** `open(tên, thẻ)`, `close(tên)`, `text(chuỗi)`; tên đã bỏ tiền tố namespace. */
-export function scanXml(xml, { open, close, text }) {
+/** `open(tên, thẻ)`, `close(tên)`, `text(chuỗi)`; tên đã bỏ tiền tố namespace. `tick`: xem progress.js. */
+export async function scanXml(xml, { open, close, text }, tick) {
   const stack = [];
   let i = 0;
-  for (;;) {
+  for (let n = 1; ; n++) {
+    if (tick && n % 5000 === 0) { const wait = tick(i / xml.length); if (wait) await wait; }
     const lt = xml.indexOf('<', i);
     if (lt < 0) {
       if (stack.length || !i) throw corrupt('xml-truncated');

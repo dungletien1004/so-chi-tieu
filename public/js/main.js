@@ -148,7 +148,7 @@ let tapped = { at: 0 };
 function dropStrayTap(e) {
   if (!e.detail) return; // bàn phím
   const el = e.target.closest?.('button,a,label,summary') ?? null;
-  const again = e.timeStamp - tapped.at < 350 && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 8;
+  const again = e.timeStamp - tapped.at < 500 && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 8;
   if (again && el && el !== tapped.el && !(el.id && el.id === tapped.el?.id)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   tapped = { at: e.timeStamp, x: e.clientX, y: e.clientY, el };
 }

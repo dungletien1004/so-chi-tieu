@@ -1,5 +1,6 @@
 // XLSX -> danh sách sheet `{ name, hidden, rows: [{ r, cells }], merges }`. `r` là số dòng thật trong Excel (từ 1).
 import { LIMITS, StatementError, corrupt, tooLarge } from './errors.js';
+import { createMeter } from './progress.js';
 import { serialToDate } from './values.js';
 import { attr, decodeXml, scanXml } from './xml.js';
 import { openZip } from './zip.js';
@@ -7,7 +8,8 @@ import { openZip } from './zip.js';
 const none = () => {};
 const clean = (s) => s.replace(/_x([0-9a-f]{4})_/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\r\n?/g, '\n').trim();
 
-export async function readXlsx(bytes) {
+/** `meter`: xem progress.js; đọc XLSX chiếm [0, upTo] của cả công việc. */
+export async function readXlsx(bytes, { meter = createMeter(), upTo = 1 } = {}) {
   const zip = openZip(bytes);
   if (zip.has('EncryptedPackage')) throw new StatementError('PASSWORD_PROTECTED');
   const xml = async (name) => { const b = await zip.read(name); return b && decodeXml(b); };
@@ -18,7 +20,7 @@ export async function readXlsx(bytes) {
 
   const sheets = [];
   let date1904 = false;
-  scanXml(await xml(bookPath), {
+  await scanXml(await xml(bookPath), {
     open(name, tag) {
       if (name === 'workbookPr') date1904 = /^(1|true)$/.test(attr(tag, 'date1904') ?? '');
       if (name === 'sheet') sheets.push({ name: attr(tag, 'name') ?? '', id: attr(tag, 'id'), hidden: /hidden/i.test(attr(tag, 'state') ?? '') });
@@ -28,8 +30,21 @@ export async function readXlsx(bytes) {
   const dir = bookPath.replace(/[^/]*$/, '');
   const rels = await relations(xml, `${dir}_rels/${bookPath.slice(dir.length)}.rels`, dir);
   const part = (type) => Object.values(rels).find((x) => x.type === type)?.target;
-  const strings = sharedStrings(await xml(part('sharedStrings') ?? `${dir}sharedStrings.xml`));
-  const dateStyles = readStyles(await xml(part('styles') ?? `${dir}styles.xml`));
+  const stringsPath = part('sharedStrings') ?? `${dir}sharedStrings.xml`;
+  // Gần như mọi thời gian nằm ở chuỗi dùng chung và các sheet, nên tiến độ tính theo kích thước của chúng.
+  const total = [stringsPath, ...sheets.map((s) => rels[s.id]?.target ?? '')].reduce((n, path) => n + zip.size(path), 0) || 1;
+  let read = 0;
+  /** Giải nén rồi quét một phần lớn; `scan(xml, tick)`. */
+  const big = async (path, scan) => {
+    const size = zip.size(path);
+    const at = (share) => (upTo * (read + size * share)) / total;
+    const b = await zip.read(path, meter.span(at(0), at(0.2), 'unzip'));
+    const out = await scan(b && decodeXml(b), meter.span(at(0.2), at(1), 'cells'));
+    read += size;
+    return out;
+  };
+  const strings = await big(stringsPath, sharedStrings);
+  const dateStyles = await readStyles(await xml(part('styles') ?? `${dir}styles.xml`));
 
   const out = [];
   const usage = { rows: 0, cells: 0 };
@@ -37,9 +52,8 @@ export async function readXlsx(bytes) {
   for (const s of sheets) {
     const rel = rels[s.id];
     if (rel && rel.type !== 'worksheet') continue; // chartsheet, macrosheet
-    const source = rel && await xml(rel.target);
-    if (!source) throw corrupt('xlsx-sheet-missing');
-    const sheet = readSheet(source, { strings, dateStyles, date1904, usage });
+    if (!rel || !zip.size(rel.target)) throw corrupt('xlsx-sheet-missing');
+    const sheet = await big(rel.target, (source, tick) => readSheet(source, { strings, dateStyles, date1904, usage }, tick));
     truncated ||= sheet.truncated;
     out.push({ name: s.name, hidden: s.hidden, rows: sheet.rows, merges: sheet.merges });
   }
@@ -59,7 +73,7 @@ async function relations(xml, path, dir) {
   const out = Object.create(null);
   const source = await xml(path);
   if (!source) return out;
-  scanXml(source, {
+  await scanXml(source, {
     open(name, tag) {
       if (name !== 'Relationship' || attr(tag, 'TargetMode') === 'External') return;
       const target = attr(tag, 'Target') ?? '';
@@ -74,15 +88,15 @@ async function relations(xml, path, dir) {
 }
 
 /** Nối mọi `<t>` của một mục, bỏ phần phiên âm `<rPh>`. */
-function sharedStrings(xml) {
+async function sharedStrings(xml, tick) {
   const out = [];
   if (!xml) return out;
   let buf = '', inText = false, phonetic = false;
-  scanXml(xml, {
+  await scanXml(xml, {
     open(name) { if (name === 'si') buf = ''; else if (name === 't') inText = !phonetic; else if (name === 'rPh') phonetic = true; },
     close(name) { if (name === 'si') out.push(clean(buf)); else if (name === 't') inText = false; else if (name === 'rPh') phonetic = false; },
     text(s) { if (inText) buf += s; },
-  });
+  }, tick);
   return out;
 }
 
@@ -90,11 +104,11 @@ const BUILTIN_DATES = new Set([14, 15, 16, 17, 22, ...range(27, 36), ...range(50
 function range(a, b) { return Array.from({ length: b - a + 1 }, (_, i) => a + i); }
 
 /** Mảng theo chỉ số `s` của ô: ô này có định dạng ngày hay không. */
-function readStyles(xml) {
+async function readStyles(xml) {
   const custom = new Map(), styles = [];
   if (!xml) return styles;
   let inXfs = false;
-  scanXml(xml, {
+  await scanXml(xml, {
     open(name, tag) {
       if (name === 'numFmt') {
         const code = (attr(tag, 'formatCode') ?? '').split(';')[0].replace(/"[^"]*"|\[[^\]]*\]|\\./g, '').replace(/s[.,]0+/gi, 's');
@@ -121,11 +135,11 @@ export function parseRef(ref) {
   return [col - 1, +m[2]];
 }
 
-function readSheet(xml, { strings, dateStyles, date1904, usage }) {
+async function readSheet(xml, { strings, dateStyles, date1904, usage }, tick) {
   const rows = [], merges = [];
   let truncated = false, row = null, lastRow = 0, lastCol = -1, col = 0, type = '', style = 0;
   let buf = '', capture = false, inCell = false, phonetic = false;
-  scanXml(xml, {
+  await scanXml(xml, {
     open(name, tag) {
       if (name === 'c') {
         const ref = attr(tag, 'r');
@@ -166,7 +180,7 @@ function readSheet(xml, { strings, dateStyles, date1904, usage }) {
       }
     },
     text(s) { if (capture) buf += s; },
-  });
+  }, tick);
   // Dòng không theo thứ tự là hợp lệ với vài bộ ghi; phần sau của thư viện cần thứ tự tăng.
   if (rows.some((x, i) => i && x.r < rows[i - 1].r)) rows.sort((a, b) => a.r - b.r);
   return { rows, merges, truncated };

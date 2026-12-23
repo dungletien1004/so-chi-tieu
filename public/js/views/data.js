@@ -1,4 +1,5 @@
 import { api, inSample } from '../api.js';
+import { holdBook } from '../booklock.js';
 import { forgetBank } from '../bank/learn.js';
 import { h } from '../dom.js';
 import { backupButtons, describeBackup, lastBackupText, setLastBackup } from '../backup.js';
@@ -76,7 +77,7 @@ async function restoreFrom(pick) {
       h('p', {}, t('Nên giữ lại một bản của dữ liệu hiện tại trước.')), h('div', { class: 'actions start' }, backupButtons())]],
     consent: fresh ? undefined : t('Tôi hiểu dữ liệu hiện tại sẽ bị thay thế'),
     confirmLabel: fresh ? t('Khôi phục') : t('Thay bằng file này'), busyLabel: t('Đang khôi phục…'), safe: fresh,
-    action: async () => { counts = await api.restore(text); },
+    action: async () => { counts = await holdBook(() => api.restore(text)); },
   });
   if (!done) return;
   // Dữ liệu vừa khôi phục đang nằm trong chính file đó, nên lần sao lưu gần nhất là ngày của file.
@@ -143,7 +144,7 @@ function importSection() {
       return;
     }
     try {
-      const res = await api.importCsv(text);
+      const res = await holdBook(() => api.importCsv(text));
       if (res.imported) askToPersist();
       lastImport = { name: file.name, ...res };
       toast(t('Đã nhập {ok} dòng, bỏ qua {bad} dòng.', { ok: num(res.imported), bad: num(res.skipped) }), res.imported ? 'ok' : 'bad');
@@ -174,7 +175,7 @@ function wipeSection() {
     h('div', { class: 'actions start' }, button(t('Xoá sạch…'), async () => {
       const done = await confirmDialog({
         title: t('Xoá sạch dữ liệu?'), message: h('p', {}, t('Không hoàn tác được. Nếu còn cần, hãy tải file sao lưu trước.')),
-        consent: t('Tôi hiểu toàn bộ sổ sẽ bị xoá'), confirmLabel: t('Xoá sạch'), action: api.wipe,
+        consent: t('Tôi hiểu toàn bộ sổ sẽ bị xoá'), confirmLabel: t('Xoá sạch'), action: () => holdBook(api.wipe),
       });
       if (done) { lastImport = null; forgetBank(); setLastBackup(''); toast(t('Đã xoá sạch dữ liệu.')); replaced(); }
     }, 'danger-text')));

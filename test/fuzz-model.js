@@ -110,10 +110,12 @@ async function play(seed, startApi) {
       if (good) discard(t);
     },
     async bulk() {
-      const list = Array.from({ length: 1 + rnd(6) }, anyTx).filter((t) => rnd(8) || !t.deleted);
+      let list = Array.from({ length: 1 + rnd(6) }, anyTx).filter((t) => rnd(8) || !t.deleted);
       if (!list.length) return;
-      const body = { ids: list.map((t) => t.id), action: pick(['delete', 'set_category', 'set_wallet']) };
-      let good = list.every((t) => m.txs.has(t.id) && !t.deleted);
+      const body = { ids: list.map((t) => t.id), action: pick(['delete', 'set_category', 'set_wallet']), ...(rnd(3) || { skip_missing: true }) };
+      const here = (t) => m.txs.has(t.id) && !t.deleted;
+      let good = list.every(here);
+      if (body.skip_missing) { list = list.filter(here); good = true; }
       if (body.action === 'set_category') {
         body.category_id = cat(pick(['income', 'expense']));
         good &&= list.every((t) => m.categories.get(body.category_id)?.type === t.type);
@@ -124,12 +126,26 @@ async function play(seed, startApi) {
       }
       const res = await send(good ? 200 : 400, 'POST', '/api/transactions/bulk', body);
       if (!good) return;
-      assert.equal(res.affected, new Set(body.ids).size);
+      assert.equal(res.affected, new Set(list).size);
       for (const t of new Set(list)) {
         if (body.action === 'delete') discard(t);
         else if (body.action === 'set_category') t.category_id = body.category_id;
         else t.wallet_id = body.wallet_id;
       }
+    },
+    async bulkRestore() {
+      let list = Array.from({ length: 1 + rnd(5) }, anyTx).filter((t) => rnd(6) || t.deleted);
+      if (!list.length) return;
+      const body = { ids: list.map((t) => t.id), action: 'restore', ...(rnd(2) && { skip_missing: true }) };
+      const here = (t) => m.txs.has(t.id) && t.deleted;
+      const good = body.skip_missing || list.every(here);
+      list = [...new Set(list.filter(here))];
+      const keys = [...all(m.txs).filter((t) => !t.deleted), ...list].map((t) => t.import_key).filter(Boolean);
+      const alive = list.some((t) => t.import_key && keys.filter((k) => k === t.import_key).length > 1);
+      const res = await send(!good ? 400 : alive ? 409 : 200, 'POST', '/api/transactions/bulk', body);
+      if (!good || alive) return;
+      assert.equal(res.affected, list.length);
+      for (const t of list) t.deleted = false;
     },
     async confirm() {
       const t = pick(all(m.txs).filter((x) => x.pending && !x.deleted)) ?? anyTx();
@@ -225,8 +241,11 @@ async function play(seed, startApi) {
     async addRule() {
       if (m.rules.size >= 5) return;
       const { body, wallet, good } = ruleBody();
+      if (!rnd(3)) body.resume_from = someDate();
+      const rule = { ...toRule(body, wallet), active: true, last_generated: null, generated_count: 0 };
+      if (body.resume_from) rule.last_generated = occurrences(rule, plusDays(body.resume_from, -1)).at(-1) ?? null;
       const res = await send(good ? 201 : 400, 'POST', '/api/recurring', body);
-      if (good) m.rules.set(res.id, { ...toRule(body, wallet), id: res.id, active: true, last_generated: null, generated_count: 0 });
+      if (good) m.rules.set(res.id, { ...rule, id: res.id });
     },
     async editRule() {
       const r = pick(all(m.rules));
@@ -281,8 +300,9 @@ async function play(seed, startApi) {
       if (!good) return;
       const taken = force ? new Set(all(m.txs).filter((t) => !t.deleted && t.import_key).map((t) => t.import_key)) : new Set(m.keys);
       const fresh = items.filter((b) => !taken.has(b.import_key) && taken.add(b.import_key));
-      assert.deepEqual(res, { imported: fresh.length, skipped: items.length - fresh.length });
+      assert.deepEqual([res.imported, res.skipped], [fresh.length, items.length - fresh.length]);
       const added = (await ok('GET', '/api/backup')).transactions.map((t) => t.id).filter((id) => !before.has(id));
+      assert.deepEqual(res.ids, added);
       fresh.forEach((b, i) => { m.txs.set(added[i], toTx(b, b.wallet_id ?? fallback, { id: added[i] })); m.keys.add(b.import_key); });
     },
     async restoreBackup() {

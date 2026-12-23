@@ -11,6 +11,8 @@ const sheetsNote = () => t('Không có Excel thì dùng LibreOffice. Google Tran
 const again = () => [t('Vào ứng dụng hoặc trang web của ngân hàng và tải lại sao kê.'), t('Đợi tải xong hẳn rồi chọn file đó, không mở và lưu lại bằng ứng dụng khác.')];
 const UNSUPPORTED = {
   zip: () => ({ title: t('Đây là file nén'), text: t('Đây là file nén. Hãy giải nén rồi chọn file sao kê bên trong.') }),
+  text: () => ({ title: t('File này không phải bảng sao kê'), text: t('File này chỉ có chữ, không có bảng giao dịch. Hãy tải sao kê dạng Excel hoặc CSV từ ngân hàng.'), steps: again(),
+    note: t('Nếu đây là tin nhắn biến động số dư, hãy chép nội dung rồi dán vào ô dán tin nhắn.') }),
   image: () => ({ title: t('Đây là ảnh'), text: t('Ứng dụng không đọc được chữ trong ảnh. Hãy tải sao kê dạng Excel hoặc CSV, hoặc dán tin nhắn biến động số dư.') }),
 };
 const ERRORS = {

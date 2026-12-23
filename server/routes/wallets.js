@@ -29,13 +29,13 @@ function withBalances(db, wallets) {
 const allWallets = (db) => withBalances(db, findAll(db, 'wallets', 'ORDER BY sort_order, id'));
 const walletById = (db, id) => withBalances(db, [requireWallet(db, id)])[0];
 
-const assertAnotherActive = (db, id, message) => {
-  if (!db.prepare('SELECT 1 FROM wallets WHERE archived = 0 AND id <> ?').get(id)) throw conflict(message);
+const assertAnotherActive = (db, id, action, message) => {
+  if (!db.prepare('SELECT 1 FROM wallets WHERE archived = 0 AND id <> ?').get(id)) throw conflict(message, 'LAST_ACTIVE_WALLET', { action });
 };
 
 function assertUnique(db, name, exceptId = 0) {
   if (db.prepare('SELECT 1 FROM wallets WHERE name = ? AND id <> ?').get(name, exceptId)) {
-    throw conflict(`Ví "${name}" đã tồn tại.`);
+    throw conflict(`Ví "${name}" đã tồn tại.`, 'NAME_TAKEN', { entity: 'wallet', name });
   }
 }
 
@@ -57,7 +57,7 @@ function update({ db, id, body }) {
   throwIfInvalid(fields);
   assertUnique(db, value.name, id);
   if (value.archived && !current.archived) {
-    assertAnotherActive(db, id, 'Không thể lưu trữ ví cuối cùng còn hoạt động.');
+    assertAnotherActive(db, id, 'archive', 'Không thể lưu trữ ví cuối cùng còn hoạt động.');
   }
   updateById(db, 'wallets', id, value);
   return { json: walletById(db, id) };
@@ -73,13 +73,16 @@ function order({ db, body }) {
 
 function remove({ db, id }) {
   requireWallet(db, id);
-  assertAnotherActive(db, id, 'Không thể xoá: phải còn ít nhất một ví đang hoạt động.');
+  assertAnotherActive(db, id, 'delete', 'Không thể xoá: phải còn ít nhất một ví đang hoạt động.');
   const uses = (table, extra = '') => db.prepare(
     `SELECT COUNT(*) AS n FROM ${table} WHERE (wallet_id = :id OR to_wallet_id = :id) ${extra}`).get({ id }).n;
   const transactions = uses('transactions', 'AND deleted_at IS NULL');
-  if (transactions > 0) throw conflict(`Không thể xoá: ví còn ${transactions} giao dịch. Bạn có thể lưu trữ ví thay vì xoá.`);
+  if (transactions > 0) {
+    throw conflict(`Không thể xoá: ví còn ${transactions} giao dịch. Bạn có thể lưu trữ ví thay vì xoá.`, 'HAS_TRANSACTIONS',
+      { entity: 'wallet', count: transactions, pending: uses('transactions', 'AND deleted_at IS NULL AND pending = 1') });
+  }
   const rules = uses('recurring');
-  if (rules > 0) throw conflict(`Không thể xoá: ví đang được ${rules} khoản định kỳ sử dụng.`);
+  if (rules > 0) throw conflict(`Không thể xoá: ví đang được ${rules} khoản định kỳ sử dụng.`, 'HAS_RECURRING', { entity: 'wallet', count: rules });
   inTransaction(db, () => {
     // Đến đây chỉ còn giao dịch trong thùng rác.
     db.prepare('DELETE FROM transactions WHERE wallet_id = :id OR to_wallet_id = :id').run({ id });

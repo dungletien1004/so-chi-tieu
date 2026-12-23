@@ -132,7 +132,7 @@ async function seedV2(page) {
   await api(page, 'setBudgetTotal', { monthly_limit: 77 });
 }
 function assertUpgraded(before, after) {
-  assert.equal(after.version, 4);
+  assert.equal(after.version, 5);
   for (const key of ['categories', 'transactions', 'budgets']) {
     assert.equal(after[key].length, before[key].length);
     assert.deepEqual(after[key].map((x, i) => pick([x], Object.keys(before[key][i]))[0]), before[key], key);
@@ -374,7 +374,7 @@ step('sổ bản 2 lên bản mới: hỏng thì còn nguyên và tải được
   await page.click('button', 'Thử lại');
   await ready(page);
   const after = await rawDump(page);
-  assert.equal(after.version, 4);
+  assert.equal(after.version, 5);
   for (const key of ['wallets', 'categories', 'recurring', 'budgets', 'old']) assert.deepEqual(after[key], before[key], key);
   assert.deepEqual(noRev(after.meta), before.meta);
   assert.deepEqual(after.transactions, before.transactions.map((x) => ({ ...x, import_key: null })));
@@ -382,15 +382,15 @@ step('sổ bản 2 lên bản mới: hỏng thì còn nguyên và tải được
   assert.deepEqual(await api(page, 'wallets'), wallets);
 
   const item = (import_key) => ({ date: '2026-01-01', type: 'expense', amount: 5, category_id: 1, import_key });
-  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b'), item('a')]), { imported: 2, skipped: 1 });
+  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b'), item('a')]), { imported: 2, skipped: 1, ids: [6, 7] });
   await api(page, 'deleteTransaction', 6);
   assert.deepEqual(await api(page, 'checkImport', ['a', 'b', 'c']), { existing: ['a', 'b'], deleted: ['a'] });
-  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b')], { force: true }), { imported: 1, skipped: 1 });
+  assert.deepEqual(await api(page, 'importTransactions', [item('a'), item('b')], { force: true }), { imported: 1, skipped: 1, ids: [8] });
   await assert.rejects(api(page, 'restoreTransaction', 6), /cùng dòng sao kê/);
   assert.deepEqual(page.errors, []);
 });
 
-step('sổ bản 3 lên bản 4 không đổi gì; hai tab thật cùng ghi không lệch nhau', async () => {
+step('sổ bản 3 lên bản mới không đổi gì; hai tab thật cùng ghi không lệch nhau', async () => {
   const host = await staticHost(old3);
   let page = await open(host.url);
   await seedV2(page);
@@ -404,8 +404,9 @@ step('sổ bản 3 lên bản 4 không đổi gì; hai tab thật cùng ghi khô
   page = await open(`${host.url}#/giao-dich`);
   await ready(page);
   const after = await rawDump(page);
-  assert.equal(after.version, 4);
-  for (const key of Object.keys(before).filter((k) => !['version', 'meta'].includes(k))) assert.deepEqual(after[key], before[key], key);
+  assert.equal(after.version, 5);
+  assert.deepEqual([after.key_packs.flatMap((x) => x.keys), 'import_keys' in after], [before.import_keys, false]);
+  for (const key of Object.keys(before).filter((k) => !['version', 'meta', 'import_keys'].includes(k))) assert.deepEqual(after[key], before[key], key);
   assert.deepEqual(noRev(after.meta), before.meta);
   await assert.rejects(api(stale, 'createTransaction', { date: '2026-01-01', type: 'expense', amount: 1, category_id: 1 }));
   await stale.close();
@@ -421,6 +422,54 @@ step('sổ bản 3 lên bản 4 không đổi gì; hai tab thật cùng ghi khô
   assert.deepEqual(x.transactions.map((t) => t.id), (await rawDump(page)).transactions.map((t) => t.id));
   assert.deepEqual([page.errors, other.errors], [[], []]);
   await other.close();
+});
+
+step('rời trang ngay lúc sổ đang được tạo rồi mở lại: không treo, kể cả sau nút Quay lại', async () => {
+  for (const wait of [30, 50, 65, 80, 95, 110, 130, 180]) {
+    const host = await staticHost(NEW); // mỗi lượt một địa chỉ mới, tức là sổ chưa tồn tại
+    const page = await open('about:blank');
+    await page.call('Page.navigate', { url: host.url });
+    await sleep(wait);
+    await page.call('Page.navigate', { url: `${host.url}gioi-thieu.html` });
+    await sleep(250);
+    await page.call('Page.navigate', { url: host.url });
+    const start = Date.now();
+    await until(`mở lại sau khi rời ở ${wait} ms`, () => page.run(() => !!document.querySelector('#view h1')).catch(() => false), 7000);
+    assert.ok(Date.now() - start < 6000);
+    assert.deepEqual([(await api(page, 'categories')).length, (await api(page, 'wallets')).length], [13, 1]);
+    // Trang bị cất đã nhả kết nối; quay lại nó thì tự mở lại và ghi được.
+    await page.call('Page.navigate', { url: `${host.url}gioi-thieu.html` });
+    await sleep(150);
+    await page.run(() => { history.back(); });
+    await sleep(300);
+    await ready(page);
+    await api(page, 'createTransaction', { date: '2026-01-01', type: 'expense', amount: 5, category_id: 1 });
+    assert.equal((await rawDump(page)).transactions.length, 1);
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  }
+});
+
+step('trình duyệt im lặng khi mở sổ: báo lỗi có nút thử lại; sổ tạo dở thì được hoàn tất', async () => {
+  const host = await staticHost(NEW);
+  const page = await open(host.url, { before: 'window.realOpen = IDBFactory.prototype.open; IDBFactory.prototype.open = function () { return new EventTarget(); };' });
+  await page.wait('thông báo', () => document.getElementById('view').innerText.includes('Trình duyệt chưa mở được sổ'));
+  await page.run(() => { IDBFactory.prototype.open = window.realOpen; });
+  await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: page.sabotage });
+  await page.click('button', 'Thử lại');
+  await ready(page);
+  // Có kho rồi nhưng chưa kịp ghi ví và danh mục.
+  await page.run(() => new Promise((ok, bad) => {
+    const req = indexedDB.open('sochitieu');
+    req.onerror = bad;
+    req.onsuccess = () => { const tr = req.result.transaction(['wallets', 'categories', 'meta'], 'readwrite'); for (const n of ['wallets', 'categories', 'meta']) tr.objectStore(n).clear(); tr.oncomplete = () => { req.result.close(); ok(); }; };
+  }));
+  await page.call('Page.reload');
+  await sleep(200);
+  await ready(page);
+  assert.deepEqual([(await api(page, 'categories')).length, (await api(page, 'wallets')).length], [13, 1]);
+  assert.deepEqual(page.errors, []);
+  await page.close();
 });
 
 step('tab khác giữ sổ thì báo thay vì treo; tab đó đóng thì thử lại được', async () => {

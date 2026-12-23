@@ -1,6 +1,6 @@
 import { DEFAULT_WALLET } from './db.js';
 import { isDate } from './dates.js';
-import { invalid } from './errors.js';
+import { invalid, invalidField } from './errors.js';
 import { COLUMNS, nowIso } from './records.js';
 import {
   amountError, checkCategory, checkRecurring, checkTransaction, checkWallet, flag, IMPORT_KEY_ERROR,
@@ -29,7 +29,7 @@ const isCount = (v) => Number.isSafeInteger(v) && v >= 0 && v <= MAX_ID;
  */
 export function checkBackup(body) {
   const { version } = body;
-  if (version !== 1 && version !== 2) throw invalid({ version: 'Phiên bản sao lưu không được hỗ trợ.' });
+  if (version !== 1 && version !== 2) throw invalidField('version', 'Phiên bản sao lưu không được hỗ trợ.', 'BACKUP_VERSION');
   const isV1 = version === 1;
   const missing = {};
   for (const key of LISTS[version]) {
@@ -170,7 +170,7 @@ export function checkBackup(body) {
     return { value: { key, created_at: item.created_at }, fields: errors };
   });
 
-  if (errorCount) throw invalid(fields, `Bản sao lưu có ${errorCount} lỗi; dữ liệu hiện tại được giữ nguyên.`);
+  if (errorCount) throw invalid(fields, `Bản sao lưu có ${errorCount} lỗi; dữ liệu hiện tại được giữ nguyên.`, 'BACKUP_INVALID', { count: errorCount });
   // Khoá của giao dịch luôn phải được ghi nhớ, dù file cũ không có danh sách này hay danh sách bị thiếu.
   for (const t of transactions.list) {
     if (t.import_key === null || seenKeys.has(t.import_key)) continue;

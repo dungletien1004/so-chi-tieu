@@ -1,10 +1,11 @@
 // Đọc sao kê ngân hàng: byte của file -> giao dịch chuẩn hoá, cách ghép cột, kết quả đối chiếu và cảnh báo.
-import { readCsv } from './csv.js';
+import { looksTabular, readCsv } from './csv.js';
 import { describe } from './describe.js';
 import { detectFormat } from './detect.js';
 import { LIMITS, StatementError, tooLarge } from './errors.js';
 import { HEADER_SCAN, ROLES, findHeader, fingerprint, rolesOf } from './header.js';
 import { readHtml } from './html.js';
+import { createMeter } from './progress.js';
 import { inferColumns, inferSigns, reconcile } from './reconcile.js';
 import { clipRow, readPreamble, readTable } from './table.js';
 import { cellText, fold, hash, isBlank, label } from './text.js';
@@ -16,6 +17,7 @@ export { ROLES } from './header.js';
 export { parseBankMessage, parseBankMessages } from './message.js';
 
 const PREVIEW_ROWS = 80;
+const READ = 0.7; // phần của việc đọc file trong thanh tiến độ; còn lại là dựng giao dịch
 
 /**
  * @param {Uint8Array|ArrayBuffer} input
@@ -27,24 +29,31 @@ const PREVIEW_ROWS = 80;
  * @param {object} [options.savedMappings] { [fingerprint]: { columns, amountSign?, dateOrder? } } đã nhớ từ lần trước
  * @param {string} [options.today]         YYYY-MM-DD, để phát hiện ngày ở tương lai
  * @param {Function} [options.DOMParser]
+ * @param {(done: number, stage: 'unzip'|'cells'|'rows') => void} [options.onProgress] tỉ lệ ước lượng 0..1, chỉ tăng
+ * @param {AbortSignal} [options.signal]   huỷ giữa chừng; hàm ném `signal.reason` (AbortError) chứ không phải StatementError
  * @returns {Promise<object>} xem `build` và `unresolved`
  */
 export async function parseStatement(input, options = {}) {
+  const meter = createMeter(options);
   try {
+    options.signal?.throwIfAborted();
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (bytes.length > LIMITS.file) throw tooLarge('file');
     const format = detectFormat(bytes);
-    const book = format === 'xlsx' ? await readXlsx(bytes)
+    const book = format === 'xlsx' ? await readXlsx(bytes, { meter, upTo: READ })
       : format === 'html' ? readHtml(bytes, options.DOMParser)
-        : readCsv(bytes, (rows) => { const h = findHeader(rows); return h ? h.total + (h.complete ? 20 : 0) : 0; });
+        : await readCsv(bytes, (rows) => { const h = findHeader(rows); return h ? h.total + (h.complete ? 20 : 0) : 0; }, meter.span(0, READ, 'cells'));
     if (!book.sheets.some((s) => s.rows.length)) throw new StatementError('EMPTY_FILE');
-    return interpret({ ...book, format }, options);
+    const result = await interpret({ ...book, format, tick: meter.span(READ, 0.99, 'rows') }, options);
+    options.onProgress?.(1, 'rows');
+    return result;
   } catch (err) {
+    if (options.signal?.aborted) throw options.signal.reason;
     throw err instanceof StatementError ? err : new StatementError('INTERNAL', {}, err);
   }
 }
 
-function interpret(book, options) {
+async function interpret(book, options) {
   if (options.mapping) return build(book, checkMapping(book, options.mapping), options);
   const pool = book.sheets.map((sheet, index) => ({ sheet, index }))
     .filter((x) => x.sheet.rows.length && (options.sheet === undefined || x.index === options.sheet));
@@ -64,19 +73,19 @@ function interpret(book, options) {
       headerRows: sheet.rows.slice(header.at, header.at + header.count), start: header.at + header.count,
       others: [...(header.earlier ? [index] : []), ...found.slice(1).map((x) => x.index)],
     };
-    const first = build(book, plan, options);
+    const first = await build(book, plan, options);
     if (first.balance.status !== 'mismatch' || first.balance.matched * 2 >= first.balance.checked) return first;
     const trusted = (r) => r.balance.status === 'verified' && r.balance.checked >= 3;
     if (plan.columns.debit !== undefined) {
-      const swapped = build(book, { ...plan, columns: { ...plan.columns, debit: plan.columns.credit, credit: plan.columns.debit }, note: 'DEBIT_CREDIT_SWAPPED' }, options);
+      const swapped = await build(book, { ...plan, columns: { ...plan.columns, debit: plan.columns.credit, credit: plan.columns.debit }, note: 'DEBIT_CREDIT_SWAPPED' }, options);
       if (trusted(swapped)) return swapped;
     } else {
-      const inverted = build(book, { ...plan, amountSign: 'inverted', note: 'SIGN_INVERTED' }, options);
+      const inverted = await build(book, { ...plan, amountSign: 'inverted', note: 'SIGN_INVERTED' }, options);
       if (trusted(inverted)) return inverted;
     }
     const other = inferColumns(sheet.rows, plan.columns, plan.start, openingOf(book, plan));
     if (other?.proven) {
-      const r = build(book, { ...plan, columns: other.columns, source: 'inferred' }, options);
+      const r = await build(book, { ...plan, columns: other.columns, source: 'inferred' }, options);
       if (trusted(r)) return r;
     }
     return first;
@@ -88,11 +97,13 @@ function interpret(book, options) {
     const plan = { index, sheet, headerRows: header ? sheet.rows.slice(header.at, from) : [], start: from, scores: header?.scores ?? {}, fees: header?.fees ?? [], source: 'inferred' };
     const inferred = inferColumns(sheet.rows, header?.columns ?? {}, from, openingOf(book, plan));
     if (inferred?.proven) {
-      const r = build(book, { ...plan, columns: inferred.columns, start: header ? from : inferred.start }, options);
+      const r = await build(book, { ...plan, columns: inferred.columns, start: header ? from : inferred.start }, options);
       if (r.balance.status === 'verified') return r;
     }
     if (!guess || (inferred && !guess.inferred)) guess = { plan, inferred, columns: inferred?.columns ?? header?.columns ?? {} };
   }
+  // Mọi file chữ đều tách được theo dấu phẩy. Không có gì giống bảng thì ghép cột tay cũng vô ích, nên nói thẳng là chọn nhầm file.
+  if (book.format === 'csv' && !book.declared && !guess.plan.headerRows.length && !looksTabular(guess.plan.sheet.rows)) throw new StatementError('UNSUPPORTED_FORMAT', { kind: 'text' });
   return unresolved(book, guess, options);
 }
 
@@ -284,12 +295,12 @@ function applySigns(records, plan, opening, warn) {
 /* ---------- Ghép kết quả ---------- */
 const PROBLEMS = new Set(['BAD_AMOUNT', 'BAD_DATE', 'NO_DATE', 'COLUMN_COUNT', 'BOTH_SIDES', 'DIRECTION_UNKNOWN', 'FRACTIONAL_AMOUNT', 'AMOUNT_TOO_LARGE']);
 
-function build(book, plan, options) {
+async function build(book, plan, options) {
   const warnings = [];
   const warn = (code, level, params = {}) => warnings.push({ code, level, ...params });
   const rows = preambleRows(book, plan);
   const bank = bankOf(plan, rows, options.fileName);
-  const table = readTable(plan.sheet, plan, { date1904: book.date1904, wide: book.format === 'csv' });
+  const table = await readTable(plan.sheet, plan, { date1904: book.date1904, wide: book.format === 'csv', tick: (part) => book.tick(part * 0.6) });
   const top = readPreamble(rows);
   const opening = table.opening ?? top.opening ?? table.openingBelow, closing = table.closing ?? top.closing;
   const { flags } = table;
@@ -327,7 +338,8 @@ function build(book, plan, options) {
   const counts = {};
   const account = options.account ?? accountOf(rows);
   const transactions = [], seen = new Map();
-  for (const r of known) {
+  for (const [i, r] of known.entries()) {
+    if (i % 1000 === 0) { const wait = book.tick(0.6 + 0.4 * (i / known.length)); if (wait) await wait; }
     if (r.signed % 100) { flags.fraction++; skip(r, 'FRACTIONAL_AMOUNT'); continue; }
     const amount = r.signed / 100;
     if (Math.abs(amount) > LIMITS.amount) { skip(r, 'AMOUNT_TOO_LARGE'); continue; }

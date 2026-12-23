@@ -31,6 +31,12 @@ export const findAll = (db, table, rest = '', ...params) =>
 export const findById = (db, table, id) =>
   toRecord(db.prepare(`SELECT ${COLUMNS[table].join(', ')} FROM ${table} WHERE id = ?`).get(id));
 
+/** Như findById nhưng chuẩn bị câu lệnh một lần, dùng khi tra nhiều mã. */
+export function finder(db, table) {
+  const statement = db.prepare(`SELECT ${COLUMNS[table].join(', ')} FROM ${table} WHERE id = ?`);
+  return (id) => toRecord(statement.get(id));
+}
+
 const toSql = (v) => (typeof v === 'boolean' ? Number(v) : v ?? null);
 
 /** Trả hàm thêm một bản ghi và cho lại mã của nó; `uid` tự sinh khi không truyền. */

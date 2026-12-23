@@ -41,8 +41,8 @@ export function quickLine({ id = uid('quick'), placeholder, onchange, onsubmit }
     input, ask,
     read() {
       const p = parseQuick(input.value, { today: today(), lang: settings.lang, currency: settings.currency });
-      const chosen = p.small && choice?.amount === p.amount;
-      return { ...p, type: SIGNS[p.sign], amount: chosen ? p.amount * choice.times : p.amount, unsure: p.small && !chosen };
+      const chosen = p.ask.length > 0 && choice?.amount === p.amount;
+      return { ...p, type: SIGNS[p.sign], amount: chosen ? p.amount * choice.times : p.amount, unsure: p.ask.length > 0 && !chosen };
     },
     /** Đưa người dùng tới câu hỏi ×1.000; chọn xong thì lưu luôn. */
     hold() { waiting = true; ask.querySelector('button')?.focus(); },
@@ -52,7 +52,7 @@ export function quickLine({ id = uid('quick'), placeholder, onchange, onsubmit }
     const p = line.read();
     ask.hidden = !p.unsure;
     if (!p.unsure) { ask.replaceChildren(); return; }
-    ask.replaceChildren(h('span', {}, t('Ý bạn là:')), ...[1000, 1].map((times) => button(money(p.amount * times), () => {
+    ask.replaceChildren(h('span', {}, t('Ý bạn là:')), ...p.ask.map((times) => button(money(p.amount * times), () => {
       choice = { amount: p.amount, times };
       const send = waiting;
       waiting = false;

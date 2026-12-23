@@ -51,8 +51,13 @@ export function buildRows(txs, { wallet, existing, deleted, undone = new Set(), 
   });
   // Dòng đã có thì khoản của nó đã bị loại khỏi `others`, nên chỉ xét các dòng còn lại. Mỗi loại khớp đi hết một lượt trước khi sang loại sau.
   const open = rows.filter((r) => r.state !== 'live');
-  for (const days of [[0], [-1, 1]]) {
-    for (const r of open) if (!r.recorded) for (const n of days) r.recorded ??= takeMove(`${shiftDate(r.tx.date, n)}|${r.tx.amount}`) ?? null;
+  // Hàng chục nghìn dòng nhưng chỉ vài trăm ngày: tính ngày kề một lần cho mỗi ngày.
+  const near = new Map();
+  const beside = (date) => { if (!near.has(date)) near.set(date, [shiftDate(date, -1), shiftDate(date, 1)]); return near.get(date); };
+  if (moves.length) {
+    for (const datesOf of [(d) => [d], beside]) {
+      for (const r of open) if (!r.recorded) for (const d of datesOf(r.tx.date)) r.recorded ??= takeMove(`${d}|${r.tx.amount}`) ?? null;
+    }
   }
   for (const r of open) if (!r.recorded) r.twin = takeTwin(`${r.tx.date}|${r.tx.amount}`) ?? null;
   // Cùng ngày, cùng số tiền nhưng ngược chiều ở một ví khác: có thể là tiền của mình chuyển qua lại. Xét trước khoản trùng ở ví khác vì số khớp ngược chiều hiếm hơn.
