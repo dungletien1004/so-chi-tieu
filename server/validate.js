@@ -45,11 +45,17 @@ function isEmoji(s) {
     && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(s);
 }
 
+/**
+ * Dạng của tên khi lưu và khi so trùng. SQLite lưu UTF-8 nên biến nửa ký tự (emoji bị cắt đôi) thành U+FFFD; phải đổi
+ * trước khi so, nếu không hai tên JS thấy khác nhau lại đụng ràng buộc UNIQUE.
+ */
+export const cleanName = (s) => s.trim().normalize('NFC').toWellFormed();
+
 /** Tên, màu, biểu tượng: phần chung của danh mục và ví. */
 function checkLabel(input, noun) {
   const fields = {};
   const value = {};
-  const name = typeof input.name === 'string' ? input.name.trim().normalize('NFC') : '';
+  const name = typeof input.name === 'string' ? cleanName(input.name) : '';
   if (!name) fields.name = `Tên ${noun} không được để trống.`;
   else if (name.length > MAX_NAME) fields.name = `Tên ${noun} tối đa ${MAX_NAME} ký tự.`;
   value.name = name;
@@ -168,7 +174,7 @@ function checkLinks(input, { findCategory, hasWallet, walletId }, value, fields)
 export function parseImportKey(raw) {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'string') return undefined;
-  const key = raw.trim();
+  const key = raw.trim().toWellFormed(); // để khớp với khoá đọc lại từ DB, xem cleanName
   return key.length > MAX_IMPORT_KEY ? undefined : key || null;
 }
 
@@ -216,8 +222,9 @@ export function checkRecurring(input, refs, current) {
 
 /** `ids` phải là đúng tập mã trong `existing`, mỗi mã một lần. */
 export function orderError(ids, existing) {
+  const given = new Set(Array.isArray(ids) ? ids : []);
   const complete = Array.isArray(ids) && ids.length === existing.length
-    && new Set(ids).size === ids.length && existing.every((id) => ids.includes(id));
+    && given.size === ids.length && existing.every((id) => given.has(id));
   return complete ? null : 'Phải gồm đủ mọi mục, mỗi mục đúng một lần.';
 }
 

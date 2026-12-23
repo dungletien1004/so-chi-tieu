@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -75,11 +75,13 @@ export function openDb(path = defaultDbPath()) {
 
 /**
  * Chép file DB trước khi nâng cấp, để còn đường lui nếu người dùng cần chạy lại bản ứng dụng cũ.
- * Gọi khi `migrate` đang giữ khoá ghi, nên bản chép đúng bằng dữ liệu sắp được nâng cấp. Bản chép có từ trước thì giữ.
+ * Gọi khi `migrate` đang giữ khoá ghi, nên bản chép đúng bằng dữ liệu sắp được nâng cấp.
+ * Bản chép có từ trước không bao giờ bị ghi đè. Nếu nó khác dữ liệu hiện tại (người dùng đã quay về bản cũ, ghi thêm,
+ * rồi nâng cấp lần nữa) thì bản mới mang số: `.2.bak`, `.3.bak`…
  */
 function copyBeforeUpgrade(path, version) {
-  const target = `${path}.truoc-nang-cap-v${version}.bak`;
-  if (existsSync(target)) return;
+  const base = `${path}.truoc-nang-cap-v${version}`;
+  const target = `${base}.bak`;
   // Ghi ra tên tạm rồi mới đổi tên: bản chép dở dang không được mang tên của bản chép hoàn chỉnh.
   const partial = `${target}.tmp`;
   try {
@@ -96,7 +98,16 @@ function copyBeforeUpgrade(path, version) {
     } finally {
       closeSync(file);
     }
-    renameSync(partial, target);
+    const bytes = readFileSync(partial);
+    let free = target;
+    for (let n = 2; existsSync(free); n++) {
+      if (readFileSync(free).equals(bytes)) {
+        rmSync(partial);
+        return;
+      }
+      free = `${base}.${n}.bak`;
+    }
+    renameSync(partial, free);
   } catch (cause) {
     throw new Error(
       `Chưa nâng cấp dữ liệu vì không tạo được bản sao dự phòng: ${target}\nFile được giữ nguyên. Hãy kiểm tra dung lượng trống và quyền ghi của thư mục rồi chạy lại.`,
