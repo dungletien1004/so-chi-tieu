@@ -112,7 +112,8 @@ export async function dashboard(params, signal) {
   const before = addMonths(month, -1);
   const sameDay = [`${before}-${now.slice(8)}`, monthRange(before).to].sort()[0];
   const past = await recentEntries();
-  if (!past.length && !(await api.transactions({ limit: 1 }, signal)).total) return welcome(signal);
+  // Màn hình chào không có chỗ cho khoản chờ xác nhận, nên còn khoản chờ thì vẫn hiện Tổng quan.
+  if (!past.length && !(await api.transactions({ limit: 1 }, signal)).total && !(await api.pendingTransactions(signal)).length) return welcome(signal);
 
   await tryWallets();
   const chosen = manyWallets() && params.vi ? wallet(Number(params.vi)) : undefined; // đang xem riêng một ví

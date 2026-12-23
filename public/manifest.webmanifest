@@ -22,6 +22,7 @@
   "screenshots": [
     { "src": "./anh/tong-quan-vi-sang.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Tổng quan: thu trừ chi, còn lại bao nhiêu, và lịch chi của tháng" },
     { "src": "./anh/ngan-sach-vi-sang.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Ngân sách: mục nào đã vượt, mục nào còn dư" },
+    { "src": "./anh/vi-vi-sang.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Ví: mỗi nơi còn bao nhiêu tiền" },
     { "src": "./anh/tong-quan-vi-toi.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow", "label": "Tổng quan ở màu tối" },
     { "src": "./anh/tong-quan-vi-sang-may-tinh.webp", "sizes": "1440x900", "type": "image/webp", "form_factor": "wide", "label": "Tổng quan trên máy tính" }
   ]

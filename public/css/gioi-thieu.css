@@ -23,6 +23,8 @@
 /* Ảnh cắt từ ứng dụng có sẵn lề 16/390 hai bên; kéo ra để mép thẻ thẳng hàng với chữ. */
 .trio li { overflow: hidden; }
 .trio img { display: block; width: 108%; max-width: 26rem; margin: 0 -4%; }
+/* Ảnh trang vở tràn sát hai mép sẵn, kéo ra thì mất chữ. */
+.trio img.whole { width: 100%; margin: 0; }
 .trio .no { color: var(--muted); font: 700 1.25rem/1.75rem var(--display); margin-right: .25rem; }
 
 .checks { list-style: decimal; padding-left: 1.5rem; display: grid; gap: .75rem; margin-top: 1rem; max-width: 44rem; }

@@ -19,6 +19,8 @@ export default {
   'Đây là một sổ khác, không có dữ liệu trên máy chủ. Dữ liệu trên máy chủ vẫn còn nguyên và sẽ hiện lại khi máy chủ chạy.':
     'This is a different book without the data on your server. The server data is untouched and comes back when the server is running.',
   'Chuyển': 'Switch',
+  'Sổ vừa được thay bằng dữ liệu khác ở một tab khác, nên hộp thoại đang mở đã đóng lại.': 'This book was just replaced with other data in another tab, so the open dialog was closed.',
+  'Sổ đang bận nhập, khôi phục hoặc xoá dữ liệu. Chờ việc đó xong rồi thử lại.': 'The book is busy importing, restoring or erasing data. Wait for that to finish, then try again.',
   'Có phiên bản mới của Sổ Chi Tiêu.': 'A new version of Sổ Chi Tiêu is ready.',
   'Cập nhật': 'Update',
   'Theo hệ thống': 'System',

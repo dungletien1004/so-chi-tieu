@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseBankMessage, parseStatement } from '../public/js/statement/index.js';
+import { describe } from '../public/js/statement/describe.js';
 import { readHtml } from '../public/js/statement/html.js';
+import { assertScales } from './scaling.mjs';
 import * as F from './statement-review-files.mjs';
 
 const { csv, d, xlsx } = F;
@@ -142,14 +144,19 @@ test('khoá chống trùng: ổn định khi Excel bỏ số 0 đầu, không va
 });
 
 test('không treo: mô tả toàn dấu câu, vùng gộp trùng lặp, HTML lồng sâu', async () => {
-  const N = 20000, junk = `x${'. ,;'.repeat(230)}x`;
+  // Mô tả toàn dấu câu: biểu thức cắt đuôi từng chạy bậc hai theo độ dài.
+  const punct = (n) => () => { const s = `x${'. ,;'.repeat(n)}x`; for (let i = 0; i < 4000; i++) describe(s); };
+  punct(60)();
+  await assertScales('mô tả toàn dấu câu', punct(60), punct(240));
+  const N = 1200, junk = `x${'. ,;'.repeat(230)}x`;
   const rows = Array.from({ length: N }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="s"><v>0</v></c><c r="C${i + 2}"><v>1000</v></c><c r="F${i + 2}" t="s"><v>1</v></c></row>`).join('');
   const head = `<row r="1">${HEAD.map((h, i) => `<c r="${F.col(i)}1" t="inlineStr"><is><t>${h}</t></is></c>`).join('')}</row>`;
-  const file = xlsx({ S: `<worksheet><sheetData>${head}${rows}</sheetData><mergeCells>${'<mergeCell ref="A2:A1002"/>'.repeat(300000)}</mergeCells></worksheet>` },
+  // 300.000 vùng gộp trùng nhau: chi phí không được phụ thuộc bề cao của vùng.
+  const merged = (last) => xlsx({ S: `<worksheet><sheetData>${head}${rows}</sheetData><mergeCells>${`<mergeCell ref="A2:A${last}"/>`.repeat(300000)}</mergeCells></worksheet>` },
     { extra: { 'xl/sharedStrings.xml': `<sst><si><t>01/10/2026</t></si><si><t>${junk}</t></si></sst>` } });
-  const started = performance.now();
-  assert.equal((await parse(file)).transactions.length, N);
-  assert.ok(performance.now() - started < 8000, `${performance.now() - started}`); // trước khi sửa: khoảng 12 giây
+  const [low, tall] = [merged(12), merged(1002)];
+  const read = (file) => async () => { assert.equal((await parse(file)).transactions.length, N); };
+  await assertScales('vùng gộp trùng lặp', read(low), read(tall), { limit: 2.2 });
   const never = class { parseFromString() { throw new Error('không được gọi'); } };
   for (const tag of ['<div>', '<table><tr><td>', '<b></i>']) assert.throws(() => readHtml(new TextEncoder().encode(`<table>${tag.repeat(6000)}`), never), (e) => e.code === 'CORRUPT_FILE' && e.detail.why === 'html-depth');
   let called = 0;

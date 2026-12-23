@@ -48,30 +48,42 @@ async function findMade(api, wallet_id, items, since) {
   return ids;
 }
 
-/** Xoá vào thùng rác; khoản đã bị xoá từ trước thì bỏ qua. */
-async function remove(api, ids) {
-  for (const part of chunks(ids, BATCH)) await api.bulkTransactions({ ids: part, action: 'delete', skip_missing: true });
+/** Sổ có thể bị thay giữa hai lượt ghi, khi đó mã ví, mã khoản đang giữ trỏ sang thứ khác: hỏi lại trước mỗi lượt. */
+async function mustBeSame(same) {
+  if (!await same()) throw Object.assign(new Error('Sổ đã được thay.'), { code: 'BOOK_CHANGED' });
 }
-async function revert(api, changes) {
-  for (const { id, before } of [...changes].reverse()) await api.updateTransaction(id, before).catch((e) => { if (e.code !== 'NOT_FOUND') throw e; });
+/** Xoá vào thùng rác; khoản đã bị xoá từ trước thì bỏ qua. */
+async function remove(api, ids, same) {
+  for (const part of chunks(ids, BATCH)) {
+    await mustBeSame(same);
+    await api.bulkTransactions({ ids: part, action: 'delete', skip_missing: true });
+  }
+}
+async function revert(api, changes, same) {
+  for (const { id, before } of [...changes].reverse()) {
+    await mustBeSame(same);
+    await api.updateTransaction(id, before).catch((e) => { if (e.code !== 'NOT_FOUND') throw e; });
+  }
 }
 
 /**
  * @param onstep (số đã ghi, tổng); máy chủ không báo giữa chừng nên khi đó chỉ được gọi giữa hai lượt
+ * @param same () -> Promise<boolean>: vẫn là sổ lúc bắt đầu. Sổ bị thay thì ném lỗi mã BOOK_CHANGED và không đụng gì tới sổ mới.
  * @returns { imported, skipped, merged, ids, changes }
  * Lỗi được ném lại kèm `left`: null khi sổ đã trở về như cũ, hoặc { ids, changes } là phần chưa gỡ được.
  */
-export async function commit(api, wallet_id, { items, changes, force }, onstep = () => {}) {
+export async function commit(api, wallet_id, { items, changes, force }, onstep = () => {}, same = async () => true) {
   const since = new Date().toISOString(); // máy chủ chạy trên cùng máy nên cùng đồng hồ
   const changed = [];
   const ids = [];
   const counts = { imported: 0, skipped: 0 };
   let trying = null;
   try {
-    for (const c of changes) { await api.updateTransaction(c.id, c.body); changed.push(c); }
+    for (const c of changes) { await mustBeSame(same); await api.updateTransaction(c.id, c.body); changed.push(c); }
     for (const part of chunks(items, BATCH)) {
       const before = counts.imported + counts.skipped;
       onstep(before, items.length);
+      await mustBeSame(same);
       trying = part;
       const r = await api.importTransactions(part, { force, onprogress: (n) => onstep(before + n, items.length) });
       trying = null;
@@ -82,19 +94,23 @@ export async function commit(api, wallet_id, { items, changes, force }, onstep =
     return { ...counts, merged: changed.length, ids, changes: changed };
   } catch (e) {
     e.left = null;
+    if (e.code === 'BOOK_CHANGED') throw e;
     try {
       // Mất liên lạc giữa chừng thì không biết lượt cuối đã ghi chưa: tìm lại theo khoá và thời điểm.
       if (trying && e.code !== 'VALIDATION') for (const id of await findMade(api, wallet_id, trying, since)) ids.push(id);
-      await remove(api, ids);
-      await revert(api, changed);
-    } catch { e.left = { ids, changes: changed }; }
+      await remove(api, ids, same);
+      await revert(api, changed, same);
+    } catch (x) {
+      if (x.code === 'BOOK_CHANGED') throw Object.assign(x, { left: null });
+      e.left = { ids, changes: changed };
+    }
     throw e;
   }
 }
 
-export async function undoBatch(api, { ids, changes }) {
-  await remove(api, ids);
-  await revert(api, changes);
+export async function undoBatch(api, { ids, changes }, same = async () => true) {
+  await remove(api, ids, same);
+  await revert(api, changes, same);
 }
 
 /** Lần lượt tìm các khoản của lô theo trang của sổ, dừng khi đủ `want` khoản. Trả về hàm lấy tiếp. */

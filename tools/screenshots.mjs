@@ -38,14 +38,14 @@ const SHOTS = [
   { name: 'han-muc', route: 'ngan-sach', dark: true, site: true, clip: ['.budget-list'] },
   { name: 'giao-dich', route: 'giao-dich' },
   { name: 'chao', route: 'welcome', empty: true },
-  { name: 'vi', route: 'vi' },
+  { name: 'vi', route: 'vi', site: true },
+  { name: 'cac-vi', route: 'vi', dark: true, site: true, clip: ['.wallets'] },
   { name: 'dinh-ky', route: 'dinh-ky' },
+  { name: 'lich-lap', route: 'dinh-ky', dark: true, site: true, clip: ['.rule-list'] },
   { name: 'thung-rac', route: 'thung-rac' },
   { name: 'nhap-sao-ke', route: 'nhap-sao-ke' },
-  { name: 'xem-truoc-sao-ke', route: 'nhap-sao-ke', act: async (page) => {
-    await pickFile(page, '#bank-file', 'sao-ke-mau.xlsx', xlsx([{ name: 'Vietcombank_Account_Statement', rows: vcb() }]));
-    await press(page, /^\W*(Ngân hàng|Bank)/); // chọn ví rồi mới tới bảng xem trước
-  } },
+  { name: 'xem-truoc-sao-ke', route: 'nhap-sao-ke', act: readSample },
+  { name: 'doi-chieu', route: 'nhap-sao-ke', dark: true, site: true, clip: ['.bank-summary'], act: readSample },
 ];
 
 /* ---------- Thao tác trong trang ---------- */
@@ -58,6 +58,11 @@ async function press(page, text) {
   const found = await page.run((re) => { const b = [...document.querySelectorAll('#view button')].find((x) => new RegExp(re, 'u').test(x.textContent)); b?.click(); return !!b; }, text.source);
   if (!found) throw new Error(`không thấy nút ${text}`);
   await sleep(1000);
+}
+async function readSample(page) {
+  // Phiên nhập sống qua việc đổi màn hình, nên lần chụp thứ hai có thể đã ở bảng xem trước.
+  await pickFile(page, '#bank-file', 'sao-ke-mau.xlsx', xlsx([{ name: 'Vietcombank_Account_Statement', rows: vcb() }]));
+  await press(page, /^\W*(Ngân hàng|Bank)/); // chọn ví rồi mới tới bảng xem trước
 }
 async function pickFile(page, selector, name, bytes) {
   const file = join(work, name);

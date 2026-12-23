@@ -37,8 +37,8 @@ async function undo(tx, also, rule) {
     if (also.length) await api.bulkTransactions({ ids: [tx, ...also].map((x) => x.id), action: 'delete' }); else await api.deleteTransaction(tx.id);
     if (rule) await api.deleteRecurring(rule.id);
     toast(t('Đã bỏ khoản vừa ghi.'));
-    changed();
   } catch (e) { toast(errorText(e), 'bad'); }
+  changed(); // hỏng giữa chừng thì có khi đã bỏ được một phần
 }
 
 /** "Đã ghi 35.000 ₫, Ăn uống. Hôm nay đã chi 120.000 ₫. [Sửa] [Hoàn tác]". `also`: khoản ghi kèm; `rule`: quy tắc vừa tạo; hoàn tác bỏ tất cả. */

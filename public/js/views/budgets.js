@@ -14,6 +14,8 @@ async function edit(c, current, suggest) {
   const fields = { monthly_limit: field(t('Hạn mức mỗi tháng'), limit.input, { control: limit.control }) };
   const err = errorBox();
   const save = h('button', { type: 'submit', class: 'btn primary save' }, t('Lưu hạn mức'));
+  let saved = false;
+  let running = null; // rời màn hình giữa chừng thì hộp thoại đóng trước khi lưu xong, như confirmDialog trong ui.js
   const ctl = openDialog({
     title: !c ? t('Hạn mức cả tháng') : current ? t('Sửa hạn mức') : t('Đặt hạn mức'), cls: 'small',
     body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
@@ -23,7 +25,8 @@ async function edit(c, current, suggest) {
       if (!showErrors(fields, err, v.error ? { monthly_limit: v.error } : {})) return;
       ctl.lock(true);
       try {
-        await busy(save, t('Đang lưu…'), () => (c ? api.setBudget(c.id, { monthly_limit: v.value }) : api.setBudgetTotal({ monthly_limit: v.value })));
+        await (running = busy(save, t('Đang lưu…'), () => (c ? api.setBudget(c.id, { monthly_limit: v.value }) : api.setBudgetTotal({ monthly_limit: v.value }))));
+        saved = true;
         ctl.lock(false);
         ctl.close(true);
       } catch (x) {
@@ -37,7 +40,9 @@ async function edit(c, current, suggest) {
   });
   limit.input.focus();
   limit.input.select();
-  if (await ctl.closed) { toast(c ? t('Đã lưu hạn mức cho {name}.', { name: c.name }) : t('Đã lưu hạn mức cả tháng.')); changed(); }
+  await ctl.closed;
+  await running?.catch(() => {});
+  if (saved) { toast(c ? t('Đã lưu hạn mức cho {name}.', { name: c.name }) : t('Đã lưu hạn mức cả tháng.')); changed(); }
 }
 
 async function remove(c) {

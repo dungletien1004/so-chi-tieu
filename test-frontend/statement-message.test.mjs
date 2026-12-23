@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseBankMessage, parseBankMessages } from '../public/js/statement/index.js';
+import { assertScales } from './scaling.mjs';
 
 // Mẫu ở mục 3 của docs/research/sao-ke-ngan-hang.md, điền tên và số bịa. `evidence`: A có gốc thật, C chỉ thấy trong test/README.
 const SAMPLES = [
@@ -66,7 +67,7 @@ test('dán nhiều tin: mỗi tin một dòng, một đoạn, hoặc nhiều dò
   assert.deepEqual(parseBankMessages(''), []);
 });
 
-test('đầu vào lạ không treo và không ném lỗi', () => {
+test('đầu vào lạ không treo và không ném lỗi', async () => {
   const pieces = ['TK', ' -', '+', '1,000', '.', 'VND', 'So du', ':', '\n', '\n\n', 'ND:', 'OTP', '01/10/2026', 'xxxx', 'Ref ', 'CT tu', ' toi ', '\u0302', '한', '😀', '9'.repeat(50), 'the ', 'so tien ', ';'];
   let seed = 7;
   const next = (n) => (seed = (seed * 48271) % 2147483647) % n;
@@ -74,7 +75,5 @@ test('đầu vào lạ không treo và không ném lỗi', () => {
     const s = Array.from({ length: next(30) }, () => pieces[next(pieces.length)]).join('');
     for (const r of parseBankMessages(s)) if (r.ok) assert.ok(Number.isSafeInteger(r.amount) && r.amount !== 0, s);
   }
-  const started = performance.now();
-  for (const p of pieces) parseBankMessages(p.repeat(200_000));
-  assert.ok(performance.now() - started < 10_000);
+  for (const p of pieces) await assertScales(JSON.stringify(p), () => parseBankMessages(p.repeat(50_000)), () => parseBankMessages(p.repeat(200_000)));
 });

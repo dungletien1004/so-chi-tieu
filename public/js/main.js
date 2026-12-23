@@ -10,7 +10,7 @@ import { closeSample } from './samplebook.js';
 import { settings } from './settings.js';
 import { changed, forget, runDue } from './store.js';
 import { openTxForm } from './txform.js';
-import { button, closeAllDialogs, confirmDialog, download, errorState, errorText, toast, wireToasts } from './ui.js';
+import { button, closeAllDialogs, confirmDialog, download, dropUndo, errorState, errorText, toast, wireToasts } from './ui.js';
 import { budgets } from './views/budgets.js';
 import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
@@ -45,6 +45,7 @@ let bar = null;
 let barKey = '';
 let current = null;
 let ctl = null;
+let shownDay = ''; // màn hình đang hiện được dựng vào ngày nào
 
 /** Thanh nhập nhanh sống qua các lần dựng lại màn hình; chỉ tạo mới khi đổi ngôn ngữ, tiền tệ hoặc đổi sổ. */
 function placeBar(screen) {
@@ -76,9 +77,10 @@ function screenError(...args) {
 
 async function show() {
   let { route, params } = parseHash();
-  if (!VIEWS[route]) route = 'tong-quan';
+  if (!Object.hasOwn(VIEWS, route)) route = 'tong-quan';
   ctl?.abort();
   const { signal } = (ctl = new AbortController());
+  shownDay = today();
 
   markNav(route);
   document.title = `${menuItem(route).label()} | ${t('Sổ Chi Tiêu')}`;
@@ -127,7 +129,7 @@ async function show() {
     }
   }
   node.onshow?.();
-  if (openNew) openTxForm(null, { type: { chi: 'expense', thu: 'income', chuyen: 'transfer' }[params.moi] });
+  if (openNew) openTxForm(null, { type: { __proto__: null, chi: 'expense', thu: 'income', chuyen: 'transfer' }[params.moi] });
 }
 
 /** Vừa mở sổ mẫu hoặc quay về sổ của mình: bắt đầu lại từ Tổng quan với dữ liệu của sổ đó. */
@@ -143,16 +145,47 @@ async function bookChanged() {
   show();
 }
 
+/** Sang ngày mới thì "Hôm nay", số liệu cùng kỳ và form đang mở đều phải đổi theo, dù không có khoản định kỳ nào đến hạn. */
+async function newDay() {
+  if (document.hidden || !api || !shownDay || today() === shownDay) return;
+  shownDay = today();
+  window.dispatchEvent(new Event('day-changed'));
+  if (await catchUp()) changed(); else show();
+}
+
+let tapped = { at: 0 };
+/**
+ * Bấm đúp mà cú thứ hai rơi vào một nút khác vừa hiện ra đúng chỗ đó (nút xoá của dòng kế, nút trong hộp thoại vừa mở) thì bỏ cú đó.
+ * Nút cùng id vừa được dựng lại (tháng trước, trang sau) thì vẫn nhận, để bấm nhanh nhiều bước.
+ */
+function dropStrayTap(e) {
+  if (!e.detail) return; // bàn phím
+  const el = e.target.closest?.('button,a,label,summary') ?? null;
+  const again = e.timeStamp - tapped.at < 500 && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 8;
+  if (again && el && el !== tapped.el && !(el.id && el.id === tapped.el?.id)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  tapped = { at: e.timeStamp, x: e.clientX, y: e.clientY, el };
+}
+
 function wire() {
   wireToasts();
   // Đang dùng bàn phím thì ô ngày hiện nguyên phần ngày, tháng, năm của trình duyệt để thấy đang sửa phần nào.
   addEventListener('keydown', () => { document.documentElement.dataset.keys = ''; }, true);
   addEventListener('pointerdown', () => { delete document.documentElement.dataset.keys; }, true);
+  addEventListener('click', dropStrayTap, true);
+  setInterval(newDay, 30000);
   addEventListener('hashchange', () => { closeAllDialogs(); if (api) show(); });
   // Để ứng dụng mở qua đêm rồi quay lại thì đã sang ngày mới.
-  document.addEventListener('visibilitychange', async () => { if (!document.hidden && api && await catchUp()) changed(); });
+  document.addEventListener('visibilitychange', async () => { if (!document.hidden && api && today() === shownDay && await catchUp()) changed(); });
+  document.addEventListener('visibilitychange', newDay);
   addEventListener('data-changed', () => { if (api) show(); });
   addEventListener('book-changed', bookChanged);
+  addEventListener('book-replaced', () => {
+    const open = document.querySelector('dialog[open]');
+    closeAllDialogs();
+    dropUndo(); // mã khoản trong lời mời hoàn tác là của sổ cũ
+    bar = null; // phần đã sửa trong thanh nhập nhanh nhớ mã danh mục, mã ví của sổ cũ
+    if (open) toast(t('Sổ vừa được thay bằng dữ liệu khác ở một tab khác, nên hộp thoại đang mở đã đóng lại.'), 'bad');
+  });
   document.getElementById('sample-close').addEventListener('click', closeSample);
   document.getElementById('add-tx').addEventListener('click', () => openTxForm());
   document.getElementById('skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
@@ -219,9 +252,15 @@ async function serviceWorker() {
   try {
     let controlled = !!navigator.serviceWorker.controller;
     const reg = await navigator.serviceWorker.register('./sw.js');
+    let asked = false; // chính tab này bấm Cập nhật
+    let offered = false;
     const offer = (worker) => {
       if (!worker || !navigator.serviceWorker.controller) return;
-      toast(t('Có phiên bản mới của Sổ Chi Tiêu.'), 'ok', button(t('Cập nhật'), () => worker.postMessage('skip-waiting')));
+      offered = true;
+      toast(t('Có phiên bản mới của Sổ Chi Tiêu.'), 'ok', button(t('Cập nhật'), () => {
+        asked = true;
+        if (worker.state === 'installed') worker.postMessage('skip-waiting'); else location.reload(); // tab khác đã cập nhật rồi
+      }));
     };
     offer(reg.waiting);
     reg.addEventListener('updatefound', () => {
@@ -232,6 +271,9 @@ async function serviceWorker() {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!controlled) { controlled = true; return; } // lần đầu cài, trang này đã là bản mới
       if (reloading) return;
+      // Tab khác bấm Cập nhật: đừng tải lại khi ở đây đang ghi dở, chỉ mời.
+      const writing = document.querySelector('dialog[open]') || document.getElementById('quick')?.value || document.body.dataset.screen === 'nhap-sao-ke';
+      if (!asked && writing) { if (!offered) offer(navigator.serviceWorker.controller); return; }
       reloading = true;
       location.reload();
     });

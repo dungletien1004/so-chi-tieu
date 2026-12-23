@@ -56,7 +56,10 @@ test('service worker: trang giới thiệu mở đúng trang, mọi địa chỉ
   assert.equal((await sw.get('css/app.css', 'no-cors')).text, 'cache ./css/app.css');
   assert.equal(await sw.get('api/health', 'cors'), null);
   assert.equal(await sw.get('about.html', 'navigate', 'POST'), null);
-  assert.deepEqual(sw.log, []);
+  // Trang lạ được hỏi mạng trước; sổ và hai trang giới thiệu thì không cần mạng.
+  assert.deepEqual(sw.log.map((x) => x.split('/so/')[1]), ['about/', 'gioi-thieu.html/x', 'about.htmlx']);
+  sw.offline = false;
+  assert.equal((await sw.get('trang-khac.html')).text, 'mạng trang-khac.html');
 });
 
 test('service worker: bản cache bị host chuyển hướng vẫn dùng được khi điều hướng', async () => {
@@ -87,6 +90,23 @@ test('trang giới thiệu: chỉ dùng tài nguyên cùng nơi, URL tương đ�
     assert.ok([...html.matchAll(/<img[^>]*>/g)].every(([tag]) => / alt="/.test(tag) && / width="\d+" height="\d+"/.test(tag)), `${file}: ảnh cần alt và kích thước`);
   }
   assert.equal(read(PAGES[0]).split('<section').length, read(PAGES[1]).split('<section').length, 'hai bản phải cùng số mục');
+});
+
+test('thẻ chia sẻ: trang ứng dụng và hai trang giới thiệu đều có tên, mô tả, ảnh thật và địa chỉ đầy đủ', () => {
+  for (const file of ['public/index.html', ...PAGES]) {
+    const html = read(file);
+    const get = (name) => new RegExp(`<meta (?:property|name)="${name}" content="([^"]+)">`).exec(html)?.[1];
+    for (const name of ['og:title', 'og:description', 'og:type', 'og:url']) assert.ok(get(name), `${file}: thiếu ${name}`);
+    assert.equal(get('twitter:card'), 'summary_large_image');
+    const app = get('og:url').replace(/[^/]*$/, '');
+    assert.match(app, /^https:\/\//);
+    const jpg = readFileSync(join(PUBLIC, get('og:image').slice(app.length)));
+    assert.ok(get('og:image').startsWith(app) && jpg.length < 300_000);
+    // Kích thước ghi trong khung SOF của JPEG.
+    let at = 2;
+    while (![0xc0, 0xc1, 0xc2].includes(jpg[at + 1])) at += 2 + jpg.readUInt16BE(at + 2);
+    assert.deepEqual([jpg.readUInt16BE(at + 7), jpg.readUInt16BE(at + 5)].map(String), [get('og:image:width'), get('og:image:height')], file);
+  }
 });
 
 /** Mã neo GitHub sinh cho tiêu đề. */

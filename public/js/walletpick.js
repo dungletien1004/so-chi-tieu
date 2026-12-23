@@ -20,7 +20,7 @@ export function walletSelect(value, onchange, { none, ...props } = {}) {
 export async function adjustWallet(id) {
   let w;
   try { w = (await ensureWallets()).find((x) => x.id === id); } catch (e) { toast(errorText(e), 'bad'); return; }
-  if (!w) return;
+  if (!w || document.querySelector('dialog[open]')) return;
   const live = h('p', { class: 'adjust-note', role: 'status' });
   const real = balanceInput(null, { onchange: paint });
   function paint() {
@@ -41,12 +41,12 @@ export async function adjustWallet(id) {
       const now = (await api.wallets()).find((x) => x.id === id);
       const diff = v.value - now.balance;
       if (!diff) return { same: true };
-      return { tx: await api.createTransaction({ type: 'adjustment', amount: diff, wallet_id: id, date: today(), note: '' }) };
+      return { tx: await api.createTransaction({ type: 'adjustment', amount: diff, wallet_id: id, date: today(), note: '' }), real: v.value };
     },
   });
   if (!done) return;
   if (done.same) { toast(t('Đã khớp, không cần điều chỉnh.')); return; }
-  toast(t('{name} giờ có {amount}.', { name: w.name, amount: money(w.balance + done.tx.amount) }), 'ok', [button(t('Hoàn tác'), async () => {
+  toast(t('{name} giờ có {amount}.', { name: w.name, amount: money(done.real) }), 'ok', [button(t('Hoàn tác'), async () => {
     try { await api.deleteTransaction(done.tx.id); changed(); } catch (e) { toast(errorText(e), 'bad'); }
   })], 8000);
   changed();
@@ -55,6 +55,7 @@ export async function adjustWallet(id) {
 /** Sửa một khoản điều chỉnh đã ghi: chiều, số tiền, ví, ngày, ghi chú. */
 export async function editAdjustment(tx) {
   try { await ensureWallets(); } catch (e) { toast(errorText(e), 'bad'); return; }
+  if (document.querySelector('dialog[open]')) return;
   let up = tx.amount > 0;
   let wallet_id = tx.wallet_id;
   const name = uid('sign');

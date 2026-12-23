@@ -81,6 +81,7 @@ Cần Node.js 24 trở lên (bản CI dùng). Không có bước cài gói.
 | `npm run shots` | Chụp lại ảnh cho README, trang giới thiệu, manifest |
 | `node test-frontend/browser.mjs` | Kiểm nâng cấp dữ liệu, service worker, giao diện trên Chrome thật |
 | `node test-frontend/intro-browser.mjs` | Kiểm trang giới thiệu khi đã cài ứng dụng và mất mạng |
+| `node test-frontend/ui-browser.mjs` | Kiểm lỗi chỉ thấy trên Chrome thật: bấm đúp, hai tab, khôi phục giữa chừng, qua nửa đêm |
 | `node test-frontend/a11y-browser.mjs` | Kiểm khả năng truy cập mọi màn hình: tên, tương phản, phím, 320px, chữ lớn. Khoảng 7 phút; `A11Y_ONLY=phím,thứ-tự` chạy từng phần |
 
 - Để thử mà không đụng tới sổ của bạn, đặt `DB_PATH` sang file khác. `npm run seed` tạo dữ liệu mẫu vào `DB_PATH` đó.

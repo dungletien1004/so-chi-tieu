@@ -97,7 +97,8 @@ export async function startChrome() {
   };
 }
 
-export const ready = (page) => page.wait('ứng dụng', () => !!document.querySelector('#view h1') && !document.querySelector('#view').hasAttribute('aria-busy'));
+/** Màn hình đã dựng xong. Màn hình lỗi khi mở sổ cũng có h1 nên phải loại ra. */
+export const ready = (page) => page.wait('ứng dụng', () => document.body.dataset.screen !== 'error' && !!document.querySelector('#view h1') && !document.querySelector('#view').hasAttribute('aria-busy'));
 
 /** Thư mục public/ của một commit cũ. */
 export function publicOf(commit) {

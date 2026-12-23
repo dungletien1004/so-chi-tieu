@@ -48,6 +48,8 @@ function dropToast(el) {
   el.remove();
   if (had) (el.from?.isConnected ? el.from : el.from?.id && document.getElementById(el.from.id) || document.querySelector('#view h1'))?.focus({ preventScroll: true });
 }
+/** Bỏ mọi lời mời hoàn tác, kể cả cái đang nằm trong hộp thoại. */
+export const dropUndo = () => document.querySelectorAll('.toast.undoable').forEach(dropToast);
 /** Phím và cú chạm cho thông báo: Ctrl+Z hoàn tác việc vừa làm (ô đang có chữ thì vẫn là hoàn tác gõ chữ), Esc đóng. */
 export function wireToasts() {
   addEventListener('keydown', (e) => {
@@ -121,6 +123,8 @@ export function openDialog({ title, body, cls = '', role, light = false }) {
       setTimeout(() => dialog.close(), 180);
     },
   };
+  // Bấm đúp nút Lưu: cú thứ hai rơi vào lúc hộp thoại đang mờ dần thì bỏ, không gửi thêm lần nữa.
+  for (const name of ['click', 'submit']) dialog.addEventListener(name, (e) => { if (dialog.classList.contains('closing')) { e.preventDefault(); e.stopPropagation(); } }, true);
   ctl.closed = new Promise((resolve) => {
     dialog.addEventListener('close', () => {
       dialog.remove();
@@ -165,6 +169,8 @@ export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đa
   const err = errorBox();
   const check = consent ? h('input', { type: 'checkbox' }) : null;
   const cancel = button(t('Huỷ'), () => ctl.close(false));
+  let done = false;
+  let running = null; // hộp thoại bị đóng ngang (đổi địa chỉ) thì vẫn chờ việc đang chạy, để nơi gọi biết dữ liệu đã đổi
   const ok = button(confirmLabel, async () => {
     if (check && !check.checked) {
       err.hidden = false;
@@ -175,7 +181,8 @@ export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đa
     err.hidden = true;
     ctl.lock(true);
     try {
-      await busy(ok, busyLabel, action);
+      await (running = busy(ok, busyLabel, action));
+      done = true;
       ctl.lock(false);
       ctl.close(true);
     } catch (e) {
@@ -196,7 +203,7 @@ export function confirmDialog({ title, message, confirmLabel, busyLabel = t('Đa
   });
   ctl.dialog.setAttribute('aria-describedby', about); // không có thì trình đọc màn hình chỉ đọc tên hộp rồi tới nút
   (check || cancel).focus();
-  return ctl.closed;
+  return ctl.closed.then(async (v) => { await running?.catch(() => {}); return v || done; });
 }
 
 /* ---------- Form ---------- */
@@ -277,7 +284,8 @@ export function moneyInput(value, { zero = false, empty = null, ...props } = {})
     if (e.inputType === 'insertFromPaste') raw = raw.trim().replace(/\.(\d{1,2})$/, ',$1');
     if (/^[\d.]*\d(,\d{0,2})?\s*t?$/i.test(raw) && /[,t]/i.test(raw)) { keep(); return; }
     const parsed = parseMoney(canon(raw));
-    if (parsed === null && raw.includes(',')) { keep(); return; }
+    // "1tr" còn có thể thành "1tr2" nên để nguyên tới khi rời ô. Dán chữ không hiểu được cũng để nguyên và báo lỗi lúc lưu, đừng nhặt lấy vài chữ số trong đó.
+    if (/\d\s*(tr|tỷ|tỉ|ty)/i.test(raw) || (parsed === null && (raw.includes(',') || e.inputType === 'insertFromPaste'))) { keep(); return; }
     const digits = raw.replace(/\D/g, '');
     const n = parsed ?? (digits ? Number(digits) : null);
     if (n !== null && !Number.isSafeInteger(n)) { keep(); return; }
@@ -360,6 +368,8 @@ export function selectBox(options, value, onchange, props = {}) {
 export function formDialog({ title, cls = 'small', fields, body = Object.values(fields).map((f) => f.el), more, saveLabel, submit, focus }) {
   const err = errorBox();
   const save = h('button', { type: 'submit', class: 'btn primary save' }, saveLabel);
+  let result;
+  let running = null; // như trong confirmDialog
   const ctl = openDialog({
     title, cls,
     body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
@@ -367,10 +377,10 @@ export function formDialog({ title, cls = 'small', fields, body = Object.values(
       if (save.getAttribute('aria-busy') === 'true') return;
       ctl.lock(true);
       try {
-        const done = await busy(save, t('Đang lưu…'), submit);
+        const done = await (running = busy(save, t('Đang lưu…'), submit));
         ctl.lock(false);
         if (done?.errors) { showErrors(fields, err, done.errors); return; }
-        ctl.close(done ?? true);
+        ctl.close(result = done ?? true);
       } catch (x) {
         ctl.lock(false);
         if (x.name !== 'ApiError') console.error(x);
@@ -380,7 +390,7 @@ export function formDialog({ title, cls = 'small', fields, body = Object.values(
   });
   (focus || Object.values(fields)[0])?.focus();
   focus?.select?.();
-  return ctl.closed;
+  return ctl.closed.then(async (v) => { await running?.catch(() => {}); return v ?? result; });
 }
 
 /* ---------- Chọn tháng ---------- */

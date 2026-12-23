@@ -268,6 +268,14 @@ async function sweepReal(page, ui) {
   await page.click('dialog[open] .btn.danger');
   await page.wait('chưa đồng ý', () => !!document.querySelector('dialog[open] .form-error:not([hidden])'));
   await ui.scan('khôi phục');
+  // Việc khác đang giữ sổ: câu "Sổ đang bận…" hiện trong hộp thoại, là vùng báo động, và hộp thoại vẫn dùng được.
+  await page.run(() => new Promise((ok) => { navigator.locks.request('sochitieu-book', () => { ok(); return new Promise((free) => { window.freeBook = free; }); }); }));
+  await page.click('dialog[open] input[type=checkbox]');
+  await page.click('dialog[open] .btn.danger');
+  await page.wait('sổ đang bận', () => /đang bận|busy/i.test(document.querySelector('dialog[open] .form-error[role=alert]:not([hidden])')?.textContent ?? ''));
+  expect('sổ đang bận', await page.run(() => document.querySelector('dialog[open]').contains(document.activeElement)), 'tiêu điểm rời hộp thoại');
+  await ui.scan('sổ đang bận');
+  await page.run(() => window.freeBook());
   await ui.close();
   const bad = join(work, 'sai.csv');
   writeFileSync(bad, 'date,type,category,amount,note\n2026-13-99,expense,A,45000,\n2026-01-15,expense,A,x,');
@@ -510,6 +518,59 @@ async function keyboard(page, ui) {
   const said = (await axTree(page)).some((n) => n.role === 'StaticText' && n.name === 'lỗi khi hộp thoại đang mở');
   expect('thông báo trong hộp thoại', said, 'thông báo hiện lúc hộp thoại đang mở không có trong cây accessibility');
   await ui.close();
+
+  // Bỏ cú bấm đúp lạc chỗ chỉ dành cho chuột và ngón tay: phím lặp nhanh trên một nút phải được nhận đủ.
+  await ui.go('danh-muc');
+  await page.click('#c-order');
+  await page.wait('sắp xếp', () => !!document.querySelector('.order-list'));
+  const place = () => page.run(() => { const li = document.activeElement.closest('li'); return [...li.parentElement.children].indexOf(li); });
+  const start = await place();
+  for (const k of ['Enter', ' ', 'Enter', ' ']) await ui.key(k);
+  expect('sắp xếp bằng phím lặp nhanh', await place() === start + 4, `bấm xuống 4 lần nhưng chỉ dời ${await place() - start} chỗ`);
+  await ui.close();
+  await ui.go('tong-quan');
+  await page.run(() => document.getElementById('month-prev').focus());
+  for (let i = 0; i < 3; i++) await ui.key('Enter');
+  await sleep(400);
+  expect('lùi tháng bằng phím lặp nhanh', await ui.is('#month-prev'), `tiêu điểm sang ${await ui.at()}`);
+
+  // Hỏi lại ở câu mơ hồ: Enter đưa tới câu hỏi, Enter nữa là lưu; không phải tìm bằng chuột.
+  for (const [text, amount] of [['trà đá 35', 35000], ['mua vé 2026', 2026000], ['nạp thẻ 84912345678', 84912345678]]) {
+    await ui.go('tong-quan');
+    const had = await total();
+    await page.run(() => document.getElementById('quick').focus());
+    await ui.type(text);
+    if (amount !== 35000) await ui.scan(`nhập nhanh hỏi lại: ${text}`);
+    await page.run(() => document.getElementById('quick').focus());
+    await ui.key('Enter');
+    await page.wait('câu hỏi', () => document.activeElement.closest('.quick-ask'));
+    expect('nhập nhanh hỏi lại', await total() === had, 'câu mơ hồ mà lưu luôn');
+    await ui.key('Enter');
+    await until('đã lưu', async () => await total() === had + 1);
+    const saved = await page.run(async () => (await (await import('./js/api.js')).api.transactions({ limit: 200 })).items.reduce((a, b) => (a.id > b.id ? a : b)).amount);
+    expect('nhập nhanh hỏi lại', saved === amount, `${text}: lưu ${saved}`);
+    await sleep(250);
+    await notLost(`sau khi trả lời câu hỏi (${text})`);
+  }
+  // Sổ bị thay: lời mời hoàn tác không tự mất theo giờ, nhưng phải mất ngay lúc này, kể cả cái nằm trong hộp thoại.
+  const offers = () => page.run(() => document.querySelectorAll('.toast.undoable').length);
+  expect('sổ bị thay', await offers() === 1, 'phải đang có lời mời hoàn tác');
+  await page.click('#add-tx');
+  await page.wait('form', () => !!document.querySelector('dialog[open]'));
+  await page.run(async () => { const { button, toast } = await import('./js/ui.js'); toast('thử', 'ok', [button('Hoàn tác', () => { window.wrongUndo = true; })], 8000); });
+  await page.run(async () => { (await import('./js/store.js')).replaced(); });
+  await sleep(300);
+  await ui.key('z', { ctrl: true });
+  expect('sổ bị thay', await offers() === 0 && !(await page.run(() => window.wrongUndo)), 'lời mời hoàn tác của sổ cũ còn sống sau khi sổ bị thay');
+  // Lời mời cập nhật: không tự mất, tới được bằng phím.
+  await page.run(async () => { const { button, toast } = await import('./js/ui.js'); toast('Có phiên bản mới của Sổ Chi Tiêu.', 'ok', button('Cập nhật', () => { window.updated = true; })); });
+  await ui.scan('lời mời cập nhật');
+  await ui.top();
+  expect('lời mời cập nhật', await ui.tabTo('#toasts .btn', 200) >= 0, 'không Tab tới được nút Cập nhật');
+  await ui.key('Enter');
+  expect('lời mời cập nhật', await page.run(() => window.updated === true), 'Enter không chạy nút Cập nhật');
+  await sleep(50);
+  await notLost('sau khi bấm Cập nhật');
 
   // Lọc, phân trang, sắp xếp, ngân sách, thùng rác: sau mỗi việc tiêu điểm vẫn ở chỗ có nghĩa.
   await ui.go('giao-dich?all=1');

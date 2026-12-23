@@ -266,7 +266,7 @@ export async function transactions(params, signal) {
       res.sum_expense > 0 && h('span', {}, `${t('Chi')} `, h('b', {}, money(res.sum_expense)))].filter(Boolean) : []));
     if (!res.total) { list.replaceChildren(empty()); return; }
     const step = (n, label, id) => button(label, async () => {
-      f.page += n;
+      f.page = Math.max(1, f.page + n); // bấm nhanh hai lần trước khi trang mới hiện
       remember();
       await load();
       window.scrollTo({ top: 0 });

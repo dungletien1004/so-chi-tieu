@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { LIMITS, parseStatement } from '../public/js/statement/index.js';
+import { assertScales } from './scaling.mjs';
 import * as f from './statement-fixtures.mjs';
 import { FakeDOMParser, csv, xlsx, zip } from './statement-files.mjs';
 
@@ -61,12 +62,15 @@ test('ZIP dối kích thước, CRC, và bom nén', async () => {
   assert.equal((await survive(one({ packed: 1e9 }))).detail.why, 'zip-entry-range');
   assert.equal((await survive(one({ size: 3e9 }))).code, 'TOO_LARGE');
   // 300 MB số 0 nén còn ~300 KB; khai đúng thì chặn trước khi giải nén, khai dối thì dừng ngay khi vượt.
-  const bomb = deflateRawSync(new Uint8Array(300 * 1024 * 1024));
-  for (const size of [300 * 1024 * 1024, 1000]) {
-    const started = performance.now(), before = process.memoryUsage().arrayBuffers;
-    const e = await survive(zip([{ name: 'xl/workbook.xml', data: '', packed: bomb, lie: { size, packed: bomb.length } }]));
+  const MB = 1024 * 1024;
+  const bomb = deflateRawSync(new Uint8Array(300 * MB)), little = deflateRawSync(new Uint8Array(75 * MB));
+  const open = (packed, size) => () => survive(zip([{ name: 'xl/workbook.xml', data: '', packed, lie: { size, packed: packed.length } }]));
+  await assertScales('bom nén khai dối: dừng ngay khi vượt', open(little, 1000), open(bomb, 1000), { limit: 3 });
+  for (const size of [300 * MB, 1000]) {
+    const before = process.memoryUsage().arrayBuffers;
+    const e = await open(bomb, size)();
     assert.equal(e.code, size === 1000 ? 'CORRUPT_FILE' : 'TOO_LARGE');
-    assert.ok(performance.now() - started < 1000); assert.ok(process.memoryUsage().arrayBuffers - before < 60e6);
+    assert.ok(process.memoryUsage().arrayBuffers - before < 60e6);
   }
   // Nhiều mục cộng lại vượt giới hạn
   const half = new Uint8Array(LIMITS.unzipped * 0.6);
@@ -92,16 +96,15 @@ test('XML dị dạng', async () => {
 });
 
 test('ô cực dài và chuỗi gây lùi biểu thức', async () => {
-  const started = performance.now();
   const long = ['a'.repeat(3e6), ' '.repeat(1e6), '1,'.repeat(1e6), 'MBVCB.1.' + '.'.repeat(1e6), '-'.repeat(1e6), 'CT tu ' + ' toi'.repeat(5e5), 'DEN: '.repeat(3e5), '01/10/2026 ' + '\n'.repeat(1e6), '('.repeat(1e6), '"'.repeat(1e6 + 1)];
-  for (const s of long) {
+  const run = async (s) => {
     const head = ['Ngày', 'Nội dung', 'Nợ', 'Có', 'Số dư'];
     const rows = [[s], head, ['01/10/2026', s, '1,000', null, '9,000'], [s, s, s, s, s], ['02/10/2026', 'b', '1,000', null, '8,000']];
     const r = await survive(xlsx(rows));
     assert.ok(r.transactions.length >= 2, s.slice(0, 10));
     await survive(csv(rows)); await survive(enc.encode(s)); await survive(f.html(rows));
-  }
-  assert.ok(performance.now() - started < 30_000, `${performance.now() - started}`);
+  };
+  for (const s of long) await assertScales(JSON.stringify(s.slice(0, 10)), () => run(s.slice(0, s.length / 4)), () => run(s));
 });
 
 test('đầu vào ngẫu nhiên', async () => {
@@ -118,7 +121,7 @@ test('đầu vào ngẫu nhiên', async () => {
 });
 
 test('file lớn: 200.000 dòng', async (t) => {
-  const N = 200_000, money = (n) => String(n).replace(/(\d)(?=(\d{3})+$)/g, '$1,');
+  const N = 200_000, HEAD = 2, money = (n) => String(n).replace(/(\d)(?=(\d{3})+$)/g, '$1,');
   const rows = [['Số dư đầu kỳ: 9,000,000,000'], ['Ngày giao dịch', 'Số bút toán', 'Phát sinh nợ', 'Phát sinh có', 'Số dư', 'Nội dung', 'Đối tác']];
   let left = 9e9, sum = 0;
   for (let i = 0; i < N; i++) {
@@ -126,15 +129,16 @@ test('file lớn: 200.000 dòng', async (t) => {
     left += inc ? a : -a; sum += inc ? a : -a;
     rows.push([`${String(1 + (i * 28 / N | 0)).padStart(2, '0')}/09/2026 08:00:00`, `FT${i}`, inc ? null : money(a), inc ? money(a) : null, money(left), `MBVCB.${i}.222.tien an ${i % 500}.CT tu 1010101010 TRAN THI BINH toi 0909090909 LE VAN AN tai MB`, i % 2 ? `NGUYEN ${i % 900}` : null]);
   }
-  for (const [name, bytes] of [['csv', csv(rows)], ['xlsx', xlsx(rows)]]) {
+  for (const [name, make] of [['csv', csv], ['xlsx', xlsx]]) {
+    const read = (list) => { const bytes = make(list); return () => parseStatement(bytes, { today: '2026-12-23' }); };
+    const whole = read(rows);
     const started = performance.now();
-    const r = await parseStatement(bytes, { today: '2026-12-23' });
-    const ms = performance.now() - started;
-    t.diagnostic(`${name}: ${(bytes.length / 1e6).toFixed(1)} MB, ${ms.toFixed(0)} ms`);
+    const r = await whole();
+    t.diagnostic(`${name}: ${(performance.now() - started).toFixed(0)} ms`);
+    await assertScales(`${name} 50.000 và 200.000 dòng`, read(rows.slice(0, HEAD + N / 4)), whole);
     assert.equal(r.transactions.length, N); assert.equal(r.status, 'ready'); assert.equal(r.balance.checked, N);
     assert.equal(r.transactions.reduce((s, x) => s + x.amount, 0), sum);
     assert.equal(new Set(r.transactions.map((x) => x.key)).size, N);
-    assert.ok(ms < 30_000, `${name} mất ${ms} ms`);
   }
   // Rất nhiều dòng rác và không có tiêu đề
   const junk = Array.from({ length: N }, (_, i) => [i, i * 3, i * 7, 'x', i % 11]);

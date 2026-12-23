@@ -1,4 +1,4 @@
-// Điền địa chỉ thật của dự án vào mọi chỗ cần: hai README, hai trang giới thiệu. Chạy lại được khi đổi địa chỉ.
+// Điền địa chỉ thật của dự án vào mọi chỗ cần: hai README, trang ứng dụng, hai trang giới thiệu. Chạy lại được khi đổi địa chỉ.
 //   npm run dat-link -- https://ten.github.io/so-chi-tieu/                          mã nguồn suy ra: https://github.com/ten/so-chi-tieu
 //   npm run dat-link -- https://so.example.vn/ https://github.com/ten/so-chi-tieu   trang ở nơi khác thì ghi rõ địa chỉ mã nguồn
 // Chỉ thay nội dung nằm giữa <!-- dat-link:… --> và <!-- /dat-link -->.
@@ -23,6 +23,7 @@ const tags = (page, image) => ({ app }) => `<link rel="canonical" href="${safe(a
 export const SLOTS = {
   'README.md': { thu: ({ app }) => `**[Mở sổ ngay](${app})** · [Trang giới thiệu](${app}gioi-thieu.html)` },
   'README.en.md': { thu: ({ app }) => `**[Open your book](${app})** · [About page](${app}about.html)` },
+  'public/index.html': { the: tags('', 'chia-se-vi.jpg') },
   'public/gioi-thieu.html': { the: tags('gioi-thieu.html', 'chia-se-vi.jpg'), nguon: ({ repo }) => `<a href="${safe(repo)}">Xem mã nguồn</a>` },
   'public/about.html': { the: tags('about.html', 'chia-se-en.jpg'), nguon: ({ repo }) => `<a href="${safe(repo)}">Source code</a>` },
 };

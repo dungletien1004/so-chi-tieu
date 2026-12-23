@@ -252,3 +252,26 @@ test('nhập lại bằng force: chỉ khoản đã xoá quay lại, khoản đa
   await undoBatch(api, again);
   assert.deepEqual((await api.transactions({})).items.map((x) => x.id).sort(), first.ids.slice(1).sort());
 });
+
+test('sổ bị thay giữa hai lượt ghi: dừng ngay, không ghi, không gỡ, không trả lại gì ở sổ mới', async () => {
+  const wrote = [];
+  let replaced = false;
+  const after = (n) => { if (wrote.length === n) replaced = true; };
+  const note = (name) => async (...args) => { wrote.push([name, replaced, args[0]]); after(limit); return name === 'importTransactions' ? { imported: 1, skipped: 0, ids: [9] } : {}; };
+  let limit = 1;
+  const fake = { updateTransaction: note('updateTransaction'), importTransactions: note('importTransactions'), bulkTransactions: note('bulkTransactions'), transactions: async () => ({ items: [], total: 0 }) };
+  const same = async () => !replaced;
+  const work = { items: [{ import_key: 'a', date: '2026-01-01' }], changes: [{ id: 1, body: {}, before: {} }, { id: 2, body: {}, before: {} }], force: false };
+  for (limit of [1, 2]) {
+    wrote.length = 0; replaced = false;
+    await assert.rejects(commit(fake, 1, work, () => {}, same), (e) => e.code === 'BOOK_CHANGED' && !e.left);
+    assert.deepEqual([wrote.length, wrote.some((x) => x[1])], [limit, false]);
+  }
+  // Lượt ghi hỏng vì mạng, và sổ bị thay trước khi kịp gỡ.
+  wrote.length = 0; replaced = false; limit = 99;
+  await assert.rejects(commit({ ...fake, importTransactions: async () => { replaced = true; throw new Error('mất mạng'); } }, 1, work, () => {}, same), (e) => e.code === 'BOOK_CHANGED' && e.left === null);
+  assert.equal(wrote.some((x) => x[1]), false);
+  wrote.length = 0; replaced = false; limit = 1;
+  await assert.rejects(undoBatch(fake, { ids: [1], changes: work.changes }, same), (e) => e.code === 'BOOK_CHANGED');
+  assert.equal(wrote.length, 1);
+});

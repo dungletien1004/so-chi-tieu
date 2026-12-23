@@ -1,6 +1,7 @@
 // Nhập sao kê ngân hàng: chọn file hoặc dán tin -> chọn ví -> (ghép cột tay) -> xem trước -> ghi cả lô -> hoàn tác được.
 // Trạng thái nằm ngoài DOM, theo từng sổ: đổi ngôn ngữ, sang màn hình khác rồi quay lại, hay tab khác vừa ghi gì đó đều không làm mất việc đang làm.
 import { api, inSample } from '../api.js';
+import { holdBook } from '../booklock.js';
 import { batchReader, checkKeys, commit, loadBook, undoBatch } from '../bank/commit.js';
 import { createGuess, createMemory, forgetBank } from '../bank/learn.js';
 import { mapper } from '../bank/mapper.js';
@@ -176,30 +177,33 @@ async function ensureOther(type) {
 
 /* ---------- Ghi vào sổ ---------- */
 /** Khôi phục file sao lưu hoặc xoá sạch (kể cả từ tab khác) làm mã ví, mã khoản đang nhớ trỏ sang thứ khác. `uid` của ví thì không bao giờ trùng. */
-async function sameBook(id, uid) {
-  if ((await api.wallets()).some((w) => w.id === id && w.uid === uid)) return true;
-  toast(t('Sổ đã được thay bằng dữ liệu khác nên không làm tiếp được với lô này.'), 'bad');
-  return false;
-}
+const sameBook = (book, id, uid) => async () => (await book.wallets()).some((w) => w.id === id && w.uid === uid);
+const sayReplaced = () => toast(t('Sổ đã được thay bằng dữ liệu khác nên không làm tiếp được với lô này.'), 'bad');
 async function save() {
   const mine = s;
+  const book = api;
+  const same = sameBook(book, s.walletId, s.walletUid);
   const chosen = s.rows.filter((r) => r.on && r.state !== 'live');
   const need = new Set(chosen.filter((r) => !r.choice && !r.merge).map((r) => r.type));
   goto('saving', { progress: null, problem: '' });
   let done;
   try {
-    if (!await sameBook(s.walletId, s.walletUid)) { restart(); return; }
-    const fallback = {};
-    for (const type of need) fallback[type] = await ensureOther(type);
-    const work = toImport(s.rows, s.walletId, fallback);
-    done = await commit(api, s.walletId, work, (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') tellSaving(); });
-    mine.fallback = fallback;
+    done = await holdBook(async () => {
+      const fallback = {};
+      for (const type of need) {
+        if (!await same()) throw Object.assign(new Error('Sổ đã được thay.'), { code: 'BOOK_CHANGED' });
+        fallback[type] = await ensureOther(type);
+      }
+      mine.fallback = fallback;
+      return commit(book, mine.walletId, toImport(mine.rows, mine.walletId, fallback), (n, all) => { mine.progress = { n, all }; if (mine === s && s.step === 'saving') tellSaving(); }, same);
+    });
   } catch (e) {
+    if (e.code === 'BOOK_CHANGED') { sayReplaced(); if (mine === s) restart(); else mine.step = 'start'; changed(); return; }
     if (e.name !== 'ApiError') console.error(e);
     if (e.left) addBatch(mine, { ids: e.left.ids, changes: e.left.changes, imported: e.left.ids.length, partial: true });
     mine.problem = `${e.left ? t('Ghi dở dang rồi gặp lỗi. Phần đã ghi nằm trong mục “Đã nhập trong phiên này”; hãy bấm Hoàn tác ở đó rồi nhập lại.') : t('Chưa nhập được. Sổ vẫn như trước khi bấm Nhập.')} ${errorText(e)}`;
     // Khoá của phần đã ghi rồi gỡ vẫn được sổ ghi nhớ, nên lần bấm lại phải nói rõ là nhập lại; khoá đang có giao dịch thì vẫn được bỏ qua.
-    for (const r of chosen) { r.force = true; if (!e.left) mine.undone.add(r.tx.key); }
+    if (e.code !== 'BUSY') for (const r of chosen) { r.force = true; if (!e.left) mine.undone.add(r.tx.key); }
     mine.step = 'review';
     if (mine === s) paint();
     changed();
@@ -243,10 +247,13 @@ function remember(chosen) {
 async function undo(batch, btn) {
   const err = await busy(btn, t('Đang hoàn tác…'), async () => {
     try {
-      if (!await sameBook(batch.wallet_id, batch.uid)) { s.batches = s.batches.filter((b) => b !== batch); return 'gone'; }
-      await undoBatch(api, batch);
+      await holdBook(() => undoBatch(api, batch, sameBook(api, batch.wallet_id, batch.uid)));
       return null;
-    } catch (e) { if (e.name !== 'ApiError') console.error(e); return e; }
+    } catch (e) {
+      if (e.code === 'BOOK_CHANGED') { sayReplaced(); s.batches = s.batches.filter((b) => b !== batch); return 'gone'; }
+      if (e.name !== 'ApiError') console.error(e);
+      return e;
+    }
   });
   if (err === undefined) return; // đang chạy rồi
   if (err === 'gone') { changed(); return; }

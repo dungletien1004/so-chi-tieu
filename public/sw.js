@@ -1,6 +1,6 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = '3dd33707199b';
+const VERSION = '99439f473d4d';
 const SHELL = [
   './',
   './about.html',
@@ -28,6 +28,7 @@ const SHELL = [
   './js/bank/rows.js',
   './js/bank/texts.js',
   './js/bank/worker.js',
+  './js/booklock.js',
   './js/bulk.js',
   './js/cache.js',
   './js/charts-scale.js',
@@ -129,8 +130,18 @@ self.addEventListener('fetch', (e) => {
   // Ảnh của trang giới thiệu không nằm trong SHELL: tải từ mạng, giữ lại một bản cho lần mở sau khi mất mạng.
   if (path.startsWith('anh/')) { e.respondWith(picture(e.request)); return; }
   const page = path.replace(/\.html$/, ''); // có host bỏ đuôi .html
-  const key = e.request.mode !== 'navigate' ? e.request : PAGES.includes(page) ? `./${page}.html` : './';
-  e.respondWith(caches.open(CACHE).then((c) => c.match(key, { ignoreSearch: true })).then((hit) => (hit ? plain(hit) : fetch(e.request))));
+  const opening = e.request.mode === 'navigate';
+  // Sổ chỉ nằm ở './' (mọi màn hình dùng hash). Trang lạ cùng địa chỉ thì lấy đúng trang đó từ mạng; mất mạng mới mở sổ thay.
+  const key = !opening ? e.request : PAGES.includes(page) ? `./${page}.html` : page === '' || page === 'index' ? './' : e.request;
+  e.respondWith(caches.open(CACHE).then(async (c) => {
+    const hit = await c.match(key, { ignoreSearch: true });
+    if (hit) return plain(hit);
+    try { return await fetch(e.request); } catch (err) {
+      const book = opening && await c.match('./');
+      if (book) return plain(book);
+      throw err;
+    }
+  }));
 });
 
 /** Host chuyển /about.html sang /about thì bản trong cache mang dấu "redirected", và trình duyệt từ chối dùng nó cho lượt điều hướng. */

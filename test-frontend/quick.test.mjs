@@ -8,6 +8,7 @@ import { fallbackCategory, guessCategory, usualOrder } from '../public/js/guess.
 import { backupDue, byFrequency, isReturning, matchNotes, repeats } from '../public/js/history.js';
 import { parseQuick } from '../public/js/quickparse.js';
 import { settings } from '../public/js/settings.js';
+import { assertScales } from './scaling.mjs';
 
 afterEach(() => { settings.lang = 'vi'; settings.currency = 'VND'; });
 const today = '2026-12-23'; // thứ tư
@@ -77,6 +78,19 @@ test('nhập nhanh: chọn đúng số khi có nhiều số', () => {
   ]);
 });
 
+test('nhập nhanh: ca mơ hồ thì hỏi lại hoặc nhường số có đơn vị, không tự tin đoán', () => {
+  const cases = {
+    'quỹ lớp 2025': [2025, [1000, 1], null, 'quỹ lớp'], 'quỹ lớp 2025 500k': [500000, [], null, 'quỹ lớp 2025'], 'quỹ lớp 2025 500': [500, [1000, 1], null, 'quỹ lớp 2025'], 'quỹ lớp 2025đ': [2025, [], null, 'quỹ lớp'],
+    'gửi xe 2000': [2000, [], null, 'gửi xe'], 'gửi xe 5000': [5000, [], null, 'gửi xe'], 12500: [12500, [], null, ''], 'góp 500000000': [500000000, [], null, 'góp'], 'lương 15000000': [15e6, [], null, 'lương'],
+    'nạp 84912345678': [84912345678, [1], null, 'nạp'], 'nạp 84912345678 50k': [50000, [], null, 'nạp 84912345678'],
+    '1/2 kg thịt 50k': [50000, [], null, '1/2 kg thịt'], '1/2 con gà 90k 12/3': [90000, [], '2026-03-12', '1/2 con gà'], '3/4 lít dầu 60k': [60000, [], null, '3/4 lít dầu'],
+    '1/2 phở 45k': [45000, [], '2026-02-01', 'phở'], 'ngày 1/2 cái áo 50k': [50000, [], '2026-02-01', 'cái áo'], '1/12 ly trà 30k': [30000, [], '2026-12-01', 'ly trà'], '1/4 qua nhà bạn 50k': [50000, [], '2026-04-01', 'qua nhà bạn'],
+  };
+  for (const [text, want] of Object.entries(cases)) { const p = parse(text); assert.deepEqual([p.amount, p.ask, p.date, p.note], want, text); }
+  const usd = parse('rent 2025 2', { currency: 'USD', lang: 'en' });
+  assert.deepEqual([usd.amount, usd.ask], [2025, []]);
+});
+
 test('nhập nhanh: ngày', () => {
   const d = (text, opts) => parse(text, opts).date;
   const cases = {
@@ -107,7 +121,7 @@ test('nhập nhanh: tiếng Anh', () => {
   assert.equal(parse('coffee 4.50', { lang: 'en', currency: 'USD' }).problem, 'decimal');
 });
 
-test('nhập nhanh: rác không gây lỗi và không bịa số tiền', () => {
+test('nhập nhanh: rác không gây lỗi và không bịa số tiền', async () => {
   for (const text of ['', '   ', 'cà phê', '+', '-', 'k', 'tr', '0', '0k', 'abc123', '0912345678', '5-7', '50%', '....', ',,,', '😀', '+++', '1..2', '12.3.4', '1/2/3/4', 'a4 g7']) {
     const p = parse(text);
     assert.equal(p.amount, null, text);
@@ -118,10 +132,7 @@ test('nhập nhanh: rác không gây lỗi và không bịa số tiền', () => 
   assert.equal(parse('😀 35k').note, '😀');
   assert.equal(parse('İİ cà phê 35k').amount, 35000);
   assert.equal(parse('<img src=x> 35k').note, '<img src=x>');
-  const started = performance.now();
-  parse('1.'.repeat(5000) + 'x '.repeat(5000));
-  parse('t7 '.repeat(3000) + '1tr2'.repeat(3000));
-  assert.ok(performance.now() - started < 1000);
+  for (const make of [(n) => '1.'.repeat(n) + 'x '.repeat(n), (n) => 't7 '.repeat(n) + '1tr2'.repeat(n)]) await assertScales(make(2), () => parse(make(1500)), () => parse(make(6000)));
 });
 
 test('ô số tiền nhận phép tính', () => {
