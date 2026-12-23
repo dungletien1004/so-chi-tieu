@@ -2,7 +2,7 @@ import { foldText, inTransaction } from '../db.js';
 import { conflict, invalid, notFound } from '../errors.js';
 import { findAll, findById, importKeys, inserter, LIVE, nowIso, updateById } from '../records.js';
 import {
-  checkTransaction, ENTRY_TYPES, entryAmountError, isId, isObject, MAX_IMPORT_KEY, parseImportKey,
+  checkTransaction, ENTRY_TYPES, entryAmountError, flag, isId, isObject, MAX_IMPORT_KEY, parseImportKey,
   queryDateRange, queryInt, requireObject, throwIfInvalid,
 } from '../validate.js';
 import { isDate } from '../dates.js';
@@ -95,21 +95,33 @@ function update({ db, id, body }) {
   return { json: respond(db, id) };
 }
 
+/** Khoá đang gắn với giao dịch chưa bị xoá (kể cả đang chờ xác nhận). */
+const liveKeys = (db) => new Set(db.prepare(
+  'SELECT import_key FROM transactions WHERE import_key IS NOT NULL AND deleted_at IS NULL').all().map((t) => t.import_key));
+
 function checkImport({ db, body }) {
   const { keys } = requireObject(body);
   if (!Array.isArray(keys) || keys.length < 1 || keys.length > MAX_IMPORT || !keys.every((k) => k !== null && parseImportKey(k))) {
     throw invalid({ keys: `Phải là danh sách từ 1 đến ${MAX_IMPORT} khoá, mỗi khoá là chuỗi 1 đến ${MAX_IMPORT_KEY} ký tự.` });
   }
   const known = importKeys(db);
-  return { json: { existing: keys.filter((key) => known.has(parseImportKey(key))) } };
+  const live = liveKeys(db);
+  const existing = keys.filter((key) => known.has(parseImportKey(key)));
+  return { json: { existing, deleted: existing.filter((key) => !live.has(parseImportKey(key))) } };
 }
 
-/** Nhập một lô giao dịch đọc từ sao kê; khoá đã từng nhập thì bỏ qua, kể cả khi giao dịch đó đã bị xoá. */
+/**
+ * Nhập một lô giao dịch đọc từ sao kê; khoá đã từng nhập thì bỏ qua, kể cả khi giao dịch đó đã bị xoá.
+ * `force`: người dùng chủ động nhập lại những khoản đã xoá, nên chỉ bỏ qua khoá đang có giao dịch mang nó.
+ */
 function importItems({ db, body }) {
   const { items } = requireObject(body);
+  const invalidInput = {};
+  const force = flag(body, 'force', false, invalidInput);
   if (!Array.isArray(items) || items.length < 1 || items.length > MAX_IMPORT) {
-    throw invalid({ items: `Phải là danh sách từ 1 đến ${MAX_IMPORT} giao dịch.` });
+    invalidInput.items = `Phải là danh sách từ 1 đến ${MAX_IMPORT} giao dịch.`;
   }
+  throwIfInvalid(invalidInput);
   const refs = linkRefs(db);
   const errors = [];
   const values = items.map((item, i) => {
@@ -130,9 +142,12 @@ function importItems({ db, body }) {
     const known = importKeys(db);
     const insert = inserter(db, 'transactions');
     const now = nowIso();
+    const taken = force ? liveKeys(db) : new Set();
     let count = 0;
     for (const value of values) {
-      if (!known.add(value.import_key, now)) continue;
+      const isNew = known.add(value.import_key, now);
+      if (force ? taken.has(value.import_key) : !isNew) continue;
+      taken.add(value.import_key);
       insert({ ...value, pending: false, created_at: now, updated_at: now });
       count++;
     }

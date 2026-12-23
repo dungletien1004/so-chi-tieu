@@ -43,6 +43,39 @@ it('đã xoá, kể cả xoá hẳn hay xoá theo ví, thì nhập lại không 
   assert.deepEqual(await existing('mem', 'han', 'vi'), ['mem', 'han', 'vi']);
 });
 
+it('force: nhập lại khoản đã xoá, vẫn bỏ qua khoản đang có và khoản trùng trong lô', async () => {
+  const check = (...keys) => ok('POST', '/api/transactions/import/check', { keys });
+  const force = (...items) => ok('POST', '/api/transactions/import', { items, force: true });
+  await ok('POST', '/api/wallets', { name: 'VCB', type: 'bank', icon: '🏦', color: '#112233' }, 201);
+  await send(item('song'), item('mem'), item('han'));
+  const ids = Object.fromEntries((await ok('GET', '/api/transactions')).items.map((t) => [t.import_key, t.id]));
+  for (const key of ['mem', 'han']) await ok('DELETE', `/api/transactions/${ids[key]}`, undefined, 204);
+  await ok('DELETE', `/api/trash/${ids.han}`, undefined, 204);
+  assert.deepEqual(await check('han', 'moi', 'song', ' mem '), { existing: ['han', 'song', ' mem '], deleted: ['han', ' mem '] });
+
+  const all = ['song', 'mem', 'han', 'han', 'moi'].map((key) => item(key, { wallet_id: 2 }));
+  assert.deepEqual(await ok('POST', '/api/transactions/import', { items: all.slice(0, 4), force: false }), { imported: 0, skipped: 4 });
+  assert.deepEqual(await force(...all), { imported: 3, skipped: 2 });
+  assert.deepEqual((await ok('GET', '/api/transactions?wallet_id=2')).items.map((t) => t.import_key), ['moi', 'han', 'mem']);
+  assert.deepEqual((await check('han', 'song', 'mem', 'moi')).deleted, []);
+  assert.deepEqual(await force(...all), { imported: 0, skipped: 5 });
+
+  for (const value of ['true', null, 2]) {
+    await bad('POST', '/api/transactions/import', { items: [item('x')], force: value }, 'force');
+  }
+  await bad('POST', '/api/transactions/import', { force: 'x' }, 'force', 'items');
+  assert.deepEqual(await existing('x'), []);
+});
+
+it('force: khoản đang chờ xác nhận vẫn tính là đang có', async () => {
+  await ok('POST', '/api/recurring', { type: 'expense', amount: 1, category_id: FOOD, freq: 'daily', interval: 1, start_date: '2024-01-01', mode: 'confirm' }, 201);
+  await ok('POST', '/api/recurring/run', { today: '2024-01-01' });
+  const [{ id }] = await ok('GET', '/api/transactions/pending');
+  await ok('PUT', `/api/transactions/${id}`, { date: '2024-01-01', type: 'expense', amount: 1, category_id: FOOD, import_key: 'cho' });
+  assert.deepEqual(await ok('POST', '/api/transactions/import/check', { keys: ['cho'] }), { existing: ['cho'], deleted: [] });
+  assert.deepEqual(await ok('POST', '/api/transactions/import', { items: [item('cho')], force: true }), { imported: 0, skipped: 1 });
+});
+
 it('một item sai thì không ghi gì, kể cả khoá', async () => {
   const path = '/api/transactions/import';
   await bad('POST', path, { items: [item('a'), item('b', { amount: -1, date: 'x' }), item(''), item(undefined), null, item(5), item('x'.repeat(301)), item('c', { type: 'transfer' })] },

@@ -179,12 +179,12 @@ Category v2: `{ id, uid, name, type, color, icon, sort_order, hidden, updated_at
 - `GET /api/transactions/pending` -> `Transaction[]` theo date tăng dần.
 
 ### Nhập từ sao kê ngân hàng
-Người dùng thường nhập các kỳ sao kê chồng nhau. Mỗi giao dịch đọc từ sao kê có một khoá chống trùng (`key` do `public/js/statement/` tạo), gửi lên thành `import_key`. Khoá đã từng nhập thì không nhập lại, **kể cả khi người dùng đã xoá giao dịch đó**.
+Người dùng thường nhập các kỳ sao kê chồng nhau. Mỗi giao dịch đọc từ sao kê có một khoá chống trùng (`key` do `public/js/statement/` tạo), gửi lên thành `import_key`. Khoá đã từng nhập thì không nhập lại, **kể cả khi người dùng đã xoá giao dịch đó**, trừ khi họ chủ động chọn nhập lại (`force`).
 
 | Method | Path | Ghi chú |
 |---|---|---|
-| POST | `/api/transactions/import/check` | body `{ keys: string[] (1..5000) }` -> `{ existing: string[] }`: các khoá đã từng nhập, giữ thứ tự đầu vào |
-| POST | `/api/transactions/import` | body `{ items: [...] (1..5000) }`, mỗi item như body POST giao dịch, `import_key` bắt buộc -> 200 `{ imported, skipped }`. Nguyên tử: một item sai thì 400 và không ghi gì |
+| POST | `/api/transactions/import/check` | body `{ keys: string[] (1..5000) }` -> `{ existing: string[], deleted: string[] }`. `existing`: các khoá đã từng nhập, giữ thứ tự đầu vào. `deleted`: phần của `existing` không còn giao dịch chưa xoá nào mang nó, để giao diện báo "N khoản bạn đã xoá trước đây" và mời nhập lại |
+| POST | `/api/transactions/import` | body `{ items: [...] (1..5000), force?: boolean = false }`, mỗi item như body POST giao dịch, `import_key` bắt buộc -> 200 `{ imported, skipped }`. Nguyên tử: một item sai thì 400 và không ghi gì |
 
 `POST/PUT /api/transactions` cũng nhận `import_key?`.
 
@@ -295,15 +295,17 @@ Cách đọc: `(x)` nghĩa là lỗi 400 `VALIDATION` với khoá `fields.x`. "A
 - `import_key` được cắt khoảng trắng hai đầu; chuỗi rỗng coi như null. Không phải chuỗi, hoặc dài hơn 300 ký tự (`String.length` sau khi cắt): (`import_key`). So khớp chính xác từng ký tự, phân biệt hoa thường, không chuẩn hoá Unicode.
 - PUT không gửi `import_key` thì giữ khoá cũ; gửi `null` hoặc `''` thì xoá khoá khỏi giao dịch, nhưng khoá đó vẫn được ghi nhớ.
 - **Ghi nhớ khoá:** mọi khoá khác null đi qua `POST /transactions`, `PUT /transactions/:id` hoặc `POST /transactions/import` đều vào `import_keys` nếu chưa có (`created_at` = lúc ghi nhớ lần đầu). Chỉ restore mới thay danh sách này. Xoá mềm, xoá hẳn, làm trống thùng rác, xoá ví hay danh mục đều không đụng tới nó.
-- `POST`/`PUT` một giao dịch lẻ **không** từ chối khoá đã có, và nhiều giao dịch được mang cùng khoá. Đây là đường để người dùng chủ động ghi lại một khoản đã nhập rồi xoá.
+- `POST`/`PUT` một giao dịch lẻ **không** từ chối khoá đã có, và nhiều giao dịch được mang cùng khoá. Muốn nhập lại cả lô đã xoá thì dùng `import` với `force`.
 - `import/check`:
   - (`keys`) khi không phải mảng 1..5000, hoặc có phần tử không phải chuỗi 1..300 ký tự sau khi cắt.
-  - Trả nguyên chuỗi client gửi (chưa cắt); khoá lặp trong đầu vào thì cũng lặp trong kết quả. Không ghi gì.
+  - Cả `existing` và `deleted` trả nguyên chuỗi client gửi (chưa cắt), theo thứ tự đầu vào; khoá lặp trong đầu vào thì cũng lặp trong kết quả. Không ghi gì.
+  - "Giao dịch chưa xoá" = `deleted_at` null, gồm cả khoản pending. Giao dịch nằm trong thùng rác tính là đã xoá.
 - `import`:
-  - (`items`) khi không phải mảng 1..5000 → lỗi từng item, gom chung.
+  - (`items`) khi không phải mảng 1..5000 và (`force`) khi sai kiểu, gom chung → lỗi từng item, gom chung. `force` theo quy tắc cờ chung: nhận cả `1`/`0`, `null` là lỗi.
   - Khoá lỗi dạng `items[3].amount`; item không phải đối tượng là `items[3]`. Chỉ báo 20 lỗi đầu theo thứ tự item. Mọi item đều được kiểm tra, kể cả item sẽ bị bỏ qua vì trùng khoá.
   - Thiếu khoá, hoặc khoá rỗng: (`items[i].import_key`).
-  - Item có khoá đã ghi nhớ, hoặc trùng khoá với item đứng trước trong lô, tính vào `skipped`; dòng đứng trước thắng. `imported + skipped` = số item.
+  - `force: true`: chỉ bỏ qua item có khoá đang gắn với một giao dịch chưa xoá, hoặc trùng khoá với item đứng trước trong lô. Khoá chỉ còn trong `import_keys` (giao dịch đã xoá mềm hay xoá hẳn) thì được nhập lại, thành giao dịch mới. Bản cũ trong thùng rác giữ nguyên, nên khôi phục nó sau đó sẽ cho hai giao dịch cùng khoá.
+  - Không `force`: item có khoá đã ghi nhớ, hoặc trùng khoá với item đứng trước trong lô, tính vào `skipped`; dòng đứng trước thắng. `imported + skipped` = số item.
   - Giao dịch được tạo theo thứ tự item, `pending` luôn false, `recurring_id` và `occurrence_date` null. Trường lạ trong item bị bỏ qua. Thiếu `wallet_id` thì dùng ví mặc định.
 - CSV không xuất và không đọc `import_key`.
 
