@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 import { iosSteps, iosWarning } from '../notices.js';
 import { askToPersist, browserName, isIosTab, persisted, requestPersist } from '../persist.js';
 import { closeSample } from '../samplebook.js';
-import { changed, runDue } from '../store.js';
+import { changed, manyWallets, runDue, tryWallets } from '../store.js';
 import { busy, button, confirmDialog, download, errorBox, field, showErrors, toast } from '../ui.js';
 
 /** Trình duyệt có cam kết giữ dữ liệu hay không, kèm nút xin nếu chưa. */
@@ -107,7 +107,8 @@ function exportSection() {
     } catch (e) { showErrors(fields, err, e.fields, e.message); }
   });
   return h('section', { class: 'card' }, h('h2', {}, t('Xuất CSV')),
-    h('p', {}, t('Mở được bằng Excel hoặc Google Sheets. Để trống ngày nếu muốn xuất tất cả.')),
+    h('p', {}, t('Mở được bằng Excel hoặc Google Sheets. Để trống ngày nếu muốn xuất tất cả.'),
+      manyWallets() && ` ${t('File có cột ví, nhưng không có số dư ban đầu; muốn chuyển cả sổ thì dùng file sao lưu.')}`),
     h('div', { class: 'dates' }, fields.from.el, fields.to.el), err, h('div', { class: 'actions start' }, b));
 }
 
@@ -142,11 +143,21 @@ function importSection() {
       changed();
     } catch (e) { showErrors({}, err, e.fields, e.message); } finally { pick.classList.remove('busy'); }
   });
+  const many = manyWallets();
   return h('section', { class: 'card' }, h('h2', {}, t('Nhập CSV')),
     h('p', {}, t('Dòng đầu phải là tên cột, giống file xuất ra. Danh mục chưa có sẽ được tạo thêm. Nhập cùng một file hai lần sẽ bị trùng khoản.')),
-    h('pre', { class: 'sample', tabindex: '0', 'aria-label': t('Ví dụ định dạng CSV') },
-      `date,type,category,amount,note\n2026-01-15,expense,${t('Ăn uống')},45000,${t('Cơm trưa')}\n2026-01-31,income,${t('Lương')},16000000,`),
+    many && h('p', {}, t('Cột wallet là tên ví, để trống thì vào ví đầu tiên; ví chưa có sẽ được tạo thêm. Chuyển khoản ghi ví đến ở cột to_wallet và để trống danh mục.')),
+    h('pre', { class: 'sample', tabindex: '0', 'aria-label': t('Ví dụ định dạng CSV') }, many
+      ? `date,type,category,amount,note,wallet,to_wallet\n2026-01-15,expense,${t('Ăn uống')},45000,${t('Cơm trưa')},${t('Tiền mặt')},\n2026-01-16,transfer,,2000000,${t('Rút tiền ATM')},${t('Ngân hàng')},${t('Tiền mặt')}`
+      : `date,type,category,amount,note\n2026-01-15,expense,${t('Ăn uống')},45000,${t('Cơm trưa')}\n2026-01-31,income,${t('Lương')},16000000,`),
     err, h('div', { class: 'actions start' }, pick), importResult());
+}
+
+/** Sổ được nâng cấp từ bản cũ còn giữ một file sao lưu của lúc trước nâng cấp. */
+function upgradeSection(blob) {
+  return blob && h('section', { class: 'card' }, h('h2', {}, t('Bản trước khi nâng cấp')),
+    h('p', {}, t('Lúc lên phiên bản mới, sổ đã giữ lại nguyên dữ liệu cũ. Nếu thấy số liệu khác đi, tải về để đối chiếu hoặc khôi phục.')),
+    h('div', { class: 'actions start' }, button(t('Tải bản trước nâng cấp'), () => download(blob, `sochitieu-truoc-nang-cap-${today()}.json`), '', { id: 'd-before' })));
 }
 
 function wipeSection() {
@@ -169,6 +180,6 @@ export async function data() {
       h('p', {}, t('Bạn đang ở sổ mẫu nên không có gì để sao lưu. Mở sổ của bạn để sao lưu, khôi phục hoặc xuất dữ liệu.')),
       h('div', { class: 'actions start' }, button(t('Mở sổ của tôi'), closeSample, 'primary'))));
   }
-  const [state, any] = await Promise.all([api.mode === 'local' ? persisted() : null, api.transactions({ limit: 1 })]);
-  return h('div', { class: 'narrow stack' }, head, whereSection(state, any.total), restoreSection(), exportSection(), importSection(), wipeSection());
+  const [state, any, , before] = await Promise.all([api.mode === 'local' ? persisted() : null, api.transactions({ limit: 1 }), tryWallets(), api.beforeUpgrade?.().catch(() => null)]);
+  return h('div', { class: 'narrow stack' }, head, whereSection(state, any.total), restoreSection(), exportSection(), importSection(), upgradeSection(before), wipeSection());
 }

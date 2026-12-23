@@ -39,6 +39,21 @@ export function matchNotes(past, text, max = 5) {
     .sort((a, b) => rank(a.tx) - rank(b.tx) || b.count - a.count).slice(0, max).map((g) => g.tx);
 }
 
+const newest = (list) => list.reduce((a, b) => (!a || b.id > a.id ? b : a), null);
+// Khoản do quy tắc định kỳ sinh hoặc nhập từ sao kê không phải là ví người dùng tự chọn.
+const byHand = (x) => !x.recurring_id && !x.import_key;
+/** Ví của khoản thu chi ghi tay gần nhất; chưa có thì ví đầu tiên. `wallets`: các ví đang dùng. */
+export function lastWallet(past, wallets) {
+  const ids = new Set(wallets.map((w) => w.id));
+  return newest(past.filter((x) => isEntry(x) && byHand(x) && ids.has(x.wallet_id)))?.wallet_id ?? wallets[0]?.id;
+}
+/** Cặp ví của lần chuyển khoản gần nhất; chưa có thì từ ví `from` sang ví còn lại đầu tiên. */
+export function lastTransfer(past, wallets, from) {
+  const ids = new Set(wallets.map((w) => w.id));
+  const tx = newest(past.filter((x) => x.type === 'transfer' && byHand(x) && ids.has(x.wallet_id) && ids.has(x.to_wallet_id)));
+  return tx ? [tx.wallet_id, tx.to_wallet_id] : [from, wallets.find((w) => w.id !== from)?.id];
+}
+
 // Khoản do quy tắc định kỳ tự sinh không phải là người dùng ghi.
 const written = (past) => past.filter((x) => !x.recurring_id).map((x) => Date.parse(x.created_at)).filter(Number.isFinite);
 

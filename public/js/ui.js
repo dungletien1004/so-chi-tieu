@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { MAX_AMOUNT, addMonths, calcMoney, canon, isMonth, isSum, money, monthName, monthOption, monthTitle, num, parseMoney, spell, symbol, thisMonth } from './format.js';
+import { MAX_AMOUNT, addMonths, calcMoney, canon, dayOffset, isDate, isMonth, isSum, money, monthName, monthOption, monthTitle, num, parseMoney, spell, symbol, thisMonth, today, weekdayDate } from './format.js';
 import { t } from './i18n.js';
 
 let seq = 0;
@@ -226,12 +226,13 @@ export function showErrors(fields, box, errors = {}, message = '') {
 }
 
 /* ---------- Ô số tiền ---------- */
-export function moneyInput(value, props = {}) {
+/** `zero`: cho phép 0 (số dư ví), khi đó ô trống được hiểu theo `empty` nếu có. */
+export function moneyInput(value, { zero = false, empty = null, ...props } = {}) {
   const read = h('p', { class: 'money-read' });
   const input = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: '0', class: 'money', ...props });
   const sync = () => {
     const n = calcMoney(input.value);
-    read.textContent = !n ? t('Gõ tắt được: 50k, 1,5tr, 35k+20k') : isSum(input.value) ? `= ${money(n)}` : spell(n);
+    read.textContent = zero && n === 0 ? '' : !n ? t('Gõ tắt được: 50k, 1,5tr, 35k+20k') : isSum(input.value) ? `= ${money(n)}` : spell(n);
   };
   const set = (n) => { input.value = n === null || n === undefined ? '' : num(n); sync(); };
 
@@ -276,14 +277,80 @@ export function moneyInput(value, props = {}) {
       h('div', { class: 'money-box' }, input, h('span', { class: 'unit', 'aria-hidden': 'true' }, symbol())), plus, zeros), read),
     /** Trả { value } hoặc { error }. */
     read() {
-      if (!input.value.trim()) return { error: t('Nhập số tiền, ví dụ 35k.') };
+      if (!input.value.trim()) return empty !== null ? { value: empty } : { error: t('Nhập số tiền, ví dụ 35k.') };
       const n = calcMoney(input.value);
       if (n === null) return { error: t('Số tiền chưa đúng. Ví dụ: 50.000, 50k hoặc 1,5tr.') };
-      if (n <= 0) return { error: t('Số tiền phải là số nguyên lớn hơn 0.') };
+      if (n < 0 || (!zero && !n)) return { error: t('Số tiền phải là số nguyên lớn hơn 0.') };
       if (n > MAX_AMOUNT) return { error: t('Số tiền tối đa là {max}.', { max: num(MAX_AMOUNT) }) };
       return { value: n };
     },
   };
+}
+
+/** Số dư có thể âm (thẻ tín dụng, tài khoản đang nợ): ô số tiền kèm ô đánh dấu "đang âm". */
+export function balanceInput(value, { onchange, ...props } = {}) {
+  const amount = moneyInput(value === null || value === undefined ? null : Math.abs(value), { zero: true, ...props });
+  const minus = h('input', { type: 'checkbox', checked: value < 0 });
+  const label = h('label', { class: 'consent plain' }, minus, h('span', {}, t('Số dư đang âm (đang nợ)')));
+  const read = () => { const v = amount.read(); return v.error ? v : { value: minus.checked && v.value ? -v.value : v.value }; };
+  const control = h('div', {}, amount.control, label);
+  if (onchange) for (const e of ['input', 'click', 'focusout']) control.addEventListener(e, () => onchange());
+  return { input: amount.input, control, read };
+}
+
+/** Ô ngày: chữ của app nằm trên, ô ngày của trình duyệt nằm trong suốt bên dưới vì nó viết ngày theo ngôn ngữ của máy. */
+export function dateField(value, onchange = () => {}, { quick = true, disabled = false, min = '1900-01-01' } = {}) {
+  const input = h('input', { type: 'date', value, min, max: '2100-12-31', required: true, disabled });
+  const text = h('span', { 'aria-hidden': 'true' });
+  const other = quick && button('', () => set(dayOffset(input.value === today() ? -1 : 0), true), 'chip');
+  function set(v, byUser) { input.value = v; paint(); if (byUser) onchange(); }
+  function paint() {
+    const v = input.value;
+    text.textContent = !isDate(v) ? t('Chọn ngày') : v === today() ? `${t('Hôm nay')}, ${weekdayDate(v)}` : v === dayOffset(-1) ? `${t('Hôm qua')}, ${weekdayDate(v)}` : weekdayDate(v);
+    if (other) other.textContent = v === today() ? t('Hôm qua') : t('Hôm nay');
+  }
+  input.addEventListener('input', () => { paint(); onchange(); });
+  input.addEventListener('click', () => { try { input.showPicker(); } catch { /* trình duyệt cũ: gõ ngày bằng bàn phím */ } });
+  paint();
+  return { input, set, control: h('div', { class: quick ? 'date-row' : '' }, h('div', { class: 'date-face' }, text, icon('down'), input), other) };
+}
+
+/** Ô chọn từ danh sách [giá trị, nhãn] hoặc các phần tử dựng sẵn (optgroup). */
+export function selectBox(options, value, onchange, props = {}) {
+  const el = h('select', props, options.filter(Boolean).map((o) => (Array.isArray(o) ? h('option', { value: String(o[0]) }, o[1]) : o)));
+  el.value = String(value ?? '');
+  if (onchange) el.addEventListener('change', () => onchange(el.value));
+  return el;
+}
+
+/**
+ * Hộp thoại có form: kiểm ô, khoá lúc gửi, gắn lỗi về đúng ô. `submit()` trả { errors } khi có ô sai, còn lại là đã xong.
+ * Trả về kết quả của `submit` hoặc undefined nếu người dùng đóng.
+ */
+export function formDialog({ title, cls = 'small', fields, body = Object.values(fields).map((f) => f.el), more, saveLabel, submit, focus }) {
+  const err = errorBox();
+  const save = h('button', { type: 'submit', class: 'btn primary save' }, saveLabel);
+  const ctl = openDialog({
+    title, cls,
+    body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      if (save.getAttribute('aria-busy') === 'true') return;
+      ctl.lock(true);
+      try {
+        const done = await busy(save, t('Đang lưu…'), submit);
+        ctl.lock(false);
+        if (done?.errors) { showErrors(fields, err, done.errors); return; }
+        ctl.close(done ?? true);
+      } catch (x) {
+        ctl.lock(false);
+        if (x.name !== 'ApiError') console.error(x);
+        if (ctl.open) showErrors(fields, err, x.code === 'CONFLICT' && fields.name ? { name: x.message } : x.fields, x.message); else toast(errorText(x), 'bad');
+      }
+    } }, body, err, more?.(() => ctl), h('div', { class: 'actions sticky' }, save)),
+  });
+  (focus || Object.values(fields)[0])?.focus();
+  focus?.select?.();
+  return ctl.closed;
 }
 
 /* ---------- Chọn tháng ---------- */

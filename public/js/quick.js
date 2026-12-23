@@ -8,9 +8,12 @@ import { t } from './i18n.js';
 import { parseQuick } from './quickparse.js';
 import { settings } from './settings.js';
 import { api } from './api.js';
-import { addEntry, category, changed, ensureCategories, pickable, recent, usableCategories } from './store.js';
+import { lastWallet } from './history.js';
+import { activeWallets, addEntry, category, changed, ensureCategories, ensureWallets, manyWallets, pickable, recent, usableCategories } from './store.js';
 import { openTxForm } from './txform.js';
 import { busy, button, errorText, uid } from './ui.js';
+import { readWallet } from './walletname.js';
+import { walletSelect } from './walletpick.js';
 
 export const guessFor = (note, past, type) => guessCategory(note, { categories: usableCategories(), past, type, lang: settings.lang });
 const SIGNS = { '+': 'income', '-': 'expense', '': '' };
@@ -104,16 +107,20 @@ export function createQuickBar() {
   const cat = part('cat', h('select'));
   const note = part('note', h('input', { type: 'text', maxlength: MAX_NOTE, autocomplete: 'off' }));
   const more = h('p', { class: 'hint', hidden: true }, t('Có nhiều số tiền trong dòng này, chỉ số đầu tiên được ghi.'));
+  const purse = part('wallet', h('select')); // chỉ nằm trong trang khi sổ có từ 2 ví
   const preview = h('div', { class: 'quick-preview', role: 'group', 'aria-label': t('Xem trước, bấm vào từng phần để sửa'), hidden: true }, amount.el, date.el, cat.el, note.el);
 
   function current() {
     const p = line.read();
-    const text = set.note ?? p.note;
+    const many = manyWallets();
+    const read = readWallet(p.note, { wallets: activeWallets(), past, sure: (x) => guessFor(x, past, p.type).sure });
+    const text = set.note ?? read.note;
     const c = set.category_id ? category(set.category_id) : guessFor(text, past, p.type).category;
     const own = 'amount' in set;
     return {
       p, unsure: p.unsure && !own, problem: own ? (set.amount ? '' : 'none') : p.problem,
-      body: { date: set.date || p.date || today(), type: c?.type || p.type || 'expense', amount: own ? set.amount : p.amount, category_id: c?.id ?? null, note: text },
+      body: { date: set.date || p.date || today(), type: c?.type || p.type || 'expense', amount: own ? set.amount : p.amount, category_id: c?.id ?? null, note: text,
+        ...(many && { wallet_id: set.wallet_id || read.wallet_id || lastWallet(past, activeWallets()) }) },
     };
   }
   /** Không ghi đè ô mà người dùng đang gõ dở. */
@@ -140,6 +147,14 @@ export function createQuickBar() {
     cat.control.replaceChildren(...[none, ...[['expense', t('Chi')], ['income', t('Thu')]].map(([type, label]) => pickable(type).length > 0 &&
       h('optgroup', { label }, pickable(type).map((c) => h('option', { value: String(c.id) }, `${c.icon} ${c.name}`))))].filter(Boolean));
     cat.control.value = String(body.category_id ?? '');
+    if (manyWallets()) {
+      if (!purse.el.isConnected) note.el.before(purse.el);
+      purse.label.textContent = t('Ví', { n: 1 });
+      const next = walletSelect(body.wallet_id);
+      purse.control.replaceChildren(...next.childNodes);
+      purse.control.value = String(body.wallet_id);
+    } else purse.el.remove();
+    preview.classList.toggle('five', manyWallets());
     note.label.textContent = t('Ghi chú');
     put(note.control, body.note);
   }
@@ -150,6 +165,7 @@ export function createQuickBar() {
   edit(amount.control, 'input', () => { if (amount.control.value.trim()) set.amount = calcMoney(amount.control.value); else delete set.amount; });
   edit(date.control, 'input', () => { set.date = isDate(date.control.value) ? date.control.value : undefined; });
   edit(cat.control, 'change', () => { set.category_id = Number(cat.control.value) || undefined; });
+  edit(purse.control, 'change', () => { set.wallet_id = Number(purse.control.value) || undefined; });
   edit(note.control, 'input', () => { set.note = note.control.value; });
 
   function fail(message) {
@@ -163,7 +179,7 @@ export function createQuickBar() {
     const text = line.input.value;
     const book = api;
     try {
-      await ensureCategories();
+      await Promise.all([ensureCategories(), ensureWallets()]);
       past = await recent();
       if (api !== book) return; // vừa đổi sang sổ khác
       const { body, unsure, problem, p } = current();
@@ -197,7 +213,7 @@ export function createQuickBar() {
     line.ask, err, preview, more, hint);
   return {
     el,
-    /** Danh mục hoặc lịch sử vừa đổi. */
-    async refresh() { past = await recent(); paint(); },
+    /** Danh mục, ví hoặc lịch sử vừa đổi. */
+    async refresh() { [past] = await Promise.all([recent(), ensureWallets().catch(() => null)]); paint(); },
   };
 }

@@ -1,17 +1,19 @@
 import { api } from '../api.js';
 import { columnChart, dataTable } from '../charts.js';
 import { sinceFirst } from '../compare.js';
-import { h } from '../dom.js';
+import { h, icon } from '../dom.js';
 import { addMonths, isMonth, money, monthName, monthRange, monthTick, shiftDate, thisMonth, today } from '../format.js';
 import { t } from '../i18n.js';
 import { insights } from '../insights.js';
 import { go, href } from '../nav.js';
 import { notice } from '../notices.js';
 import { sampleBanner } from '../sample.js';
-import { allCategories, category, loadCategories, recent as recentEntries, walletsFor } from '../store.js';
+import { allCategories, category, loadCategories, manyWallets, recent as recentEntries, tryWallets, wallet, walletTotal } from '../store.js';
 import { openTxForm } from '../txform.js';
+import { walletSelect } from '../walletpick.js';
 import { budgetState, button, cardError, emptyState, monthPassed, monthPicker, progress } from '../ui.js';
 import { calendar, card, insightLine, monthLedger, ranking } from './parts.js';
+import { nameOf, restOfMonth } from './recurring.js';
 import { dayGroups, spentIn } from './rows.js';
 import { welcome } from './welcome.js';
 
@@ -40,26 +42,47 @@ function year(rows) {
   ];
 }
 
-function budgets(list, month) {
+/** Khoản định kỳ tới hạn đang chờ người dùng xác nhận. */
+function dueStrip(list) {
+  const names = [...new Set(list.map(nameOf))];
+  const text = names.slice(0, 2).join(', ') + (names.length > 2 ? '…' : '');
+  return h('a', { class: 'notice due', href: '#/dinh-ky' }, icon('repeat'), h('span', { class: 'grow' }, t('Có {n} khoản tới hạn: {names}', { n: list.length, names: text })), h('span', { class: 'link' }, t('Xem')));
+}
+
+/** Hai dòng dưới trang vở. Số dư ví là chuyện khác với Còn lại của tháng nên đứng riêng, không cộng chung. */
+function underLedger({ month, chosen, coming }) {
+  const now = month === thisMonth();
+  const many = manyWallets();
+  const pick = many && walletSelect(chosen?.id ?? '', (id) => go('tong-quan', { thang: now ? '' : month, vi: id }), { none: t('Mọi ví'), id: 'dash-wallet', 'aria-label': t('Xem thu chi của ví') });
+  const spend = now && !chosen && coming?.list.length > 0;
+  if (!many && !spend) return null;
+  return h('div', { class: 'under' },
+    many && h('div', { class: 'under-row' }, h('a', { href: chosen ? href('giao-dich', { all: 1, wallet_id: chosen.id }) : '#/vi' },
+      `${chosen ? t('Trong {name}:', { name: chosen.name }) : t('Trong các ví:')} `, h('b', {}, money(chosen ? chosen.balance : walletTotal())), icon('right')), pick),
+    spend && h('div', { class: 'under-row' }, h('a', { href: '#/dinh-ky' }, `${t('Sắp tới trong tháng: còn')} `, h('b', {}, money(coming.expense)), icon('right'))));
+}
+
+function budgets(list, month, total) {
   const link = href('ngan-sach', { thang: month === thisMonth() ? '' : month });
-  if (!list.length) {
+  const whole = total?.monthly_limit ? [{ total: true, spent: total.spent, monthly_limit: total.monthly_limit }] : [];
+  if (!list.length && !whole.length) {
     return emptyState(null, t('Đặt hạn mức cho một danh mục để biết trước khi sắp vượt.'),
       h('a', { class: 'btn', href: link }, t('Đặt hạn mức')));
   }
-  const top = [...list].sort((a, b) => b.spent / b.monthly_limit - a.spent / a.monthly_limit).slice(0, 3);
+  const top = [...whole, ...[...list].sort((a, b) => b.spent / b.monthly_limit - a.spent / a.monthly_limit).slice(0, 3)];
   const mark = monthPassed(month, today());
   return h('ul', { class: 'mini-budgets' }, top.map((b) => {
-    const c = category(b.category_id);
+    const c = b.total ? { icon: '', name: t('Cả tháng') } : category(b.category_id);
     const st = budgetState(b.spent, b.monthly_limit);
     const left = b.monthly_limit - b.spent;
-    return h('li', {}, h('div', { class: 'split' }, h('span', {}, `${c.icon} ${c.name}`),
+    return h('li', {}, h('div', { class: 'split' }, h('span', {}, `${c.icon} ${c.name}`.trim()),
       h('span', { class: `state ${st.key}` }, left < 0 ? t('Vượt {amount}', { amount: money(-left) }) : t('Còn {amount}', { amount: money(left) }))),
     progress(c.name, b.spent, b.monthly_limit, mark));
   }));
 }
 
 /** Khoản chi của một khoảng ngày cho câu nhận xét; null nếu lỗi hoặc nhiều hơn một lần tải. */
-async function spending(from, to, signal) {
+async function spending(from, to, signal) { // chỉ dùng khi xem mọi ví: câu nhận xét nói về cả sổ
   const r = await api.transactions({ from, to, type: 'expense', limit: 500 }, signal).catch(() => null);
   return r && r.total <= r.items.length ? r.items : null;
 }
@@ -74,38 +97,43 @@ export async function dashboard(params, signal) {
   const past = await recentEntries();
   if (!past.length && !(await api.transactions({ limit: 1 }, signal)).total) return welcome(signal);
 
+  await tryWallets();
+  const chosen = manyWallets() && params.vi ? wallet(Number(params.vi)) : undefined; // đang xem riêng một ví
+  const wallet_id = chosen?.id;
+  const only = wallet_id ? { wallet_id } : {};
+
   /** Phần phụ hỏng thì chỉ thẻ đó báo lỗi. */
   const part = (promise) => promise.then((v) => [v], () => []);
-  const [, sum, prev, [rows], [limits], [latest], [banner], tx14, txCur, txPrev] = await Promise.all([
-    loadCategories(signal), api.summary(month, signal), api.summary(before, signal).catch(() => null), part(api.trend(12, month, signal)),
-    part(api.budgets(month, signal)), part(api.transactions({ ...range, limit: RECENT }, signal)), part(sampleBanner()),
-    ...(current ? [spending(shiftDate(now, -13), now, signal), spending(range.from, now, signal), spending(`${before}-01`, sameDay, signal)] : []),
+  const [, sum, prev, [rows], [limits], [latest], [banner], [total], [pending], [coming], tx14, txCur, txPrev] = await Promise.all([
+    loadCategories(signal), api.summary(month, signal, wallet_id), api.summary(before, signal, wallet_id).catch(() => null), part(api.trend(12, month, signal, wallet_id)),
+    part(api.budgets(month, signal)), part(api.transactions({ ...range, ...only, limit: RECENT }, signal)), part(sampleBanner()),
+    part(api.budgetTotal(month, signal)), part(api.pendingTransactions(signal)), part(current ? restOfMonth(signal) : Promise.resolve(null)),
+    ...(current && !chosen ? [spending(shiftDate(now, -13), now, signal), spending(range.from, now, signal), spending(`${before}-01`, sameDay, signal)] : []),
   ]);
-  await walletsFor(latest?.items ?? []);
   const retry = () => window.dispatchEvent(new Event('data-changed'));
   const orError = (value, render) => (value ? render(value) : cardError(retry));
 
-  const say = current && prev && insights({ today: now, cur: sum, prev, tx14, txCur, txPrev, budgets: limits || [], categories: allCategories() })[0];
-  const { list, more } = ranking(sum, category);
+  const say = current && !chosen && prev && insights({ today: now, cur: sum, prev, tx14, txCur, txPrev, budgets: limits || [], categories: allCategories() })[0];
+  const { list, more } = ranking(sum, category, only);
   const months = rows && sinceFirst(rows);
   const byDay = new Map(sum.by_day.map((d) => [d.date, d.expense]));
   const all = (to) => h('a', { class: 'link', href: to }, t('Xem tất cả'));
 
   return h('div', { class: 'dash' },
     h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Tổng quan')),
-      monthPicker(month, (m) => go('tong-quan', { thang: m === thisMonth() ? '' : m }))),
-    h('div', { class: 'dash-notes' }, notice(past), banner),
+      monthPicker(month, (m) => go('tong-quan', { thang: m === thisMonth() ? '' : m, vi: wallet_id }))),
+    h('div', { class: 'dash-notes' }, pending?.length > 0 && dueStrip(pending), notice(past), banner),
     h('div', { class: 'col-a' },
-      monthLedger(sum, prev),
+      h('div', {}, monthLedger(sum, prev), underLedger({ month, chosen, coming })),
       say && insightLine(say)),
     h('div', { class: 'col-b' },
-      card('c-days', t('Mỗi ô một ngày'), null, calendar(sum)),
+      card('c-days', t('Mỗi ô một ngày'), null, calendar(sum, only)),
       list.children.length > 0 && card('c-cats', t('Chi vào đâu'), more, list),
       (!months || months.filter((r) => r.income || r.expense).length > 1) && card('c-year', months ? t('{n} tháng gần nhất', { n: months.length }) : t('Từng tháng'), null, orError(months, year))),
     h('div', { class: 'col-c' },
-      (!limits || limits.length > 0 || past.filter((x) => x.type === 'expense').length >= ENOUGH) &&
-        card('c-budget', t('Ngân sách'), limits?.length > 0 && all(href('ngan-sach', { thang: current ? '' : month })), orError(limits, (v) => budgets(v, month))),
-      card('c-recent', t('Gần đây'), latest?.total > RECENT && all(href('giao-dich', range)), orError(latest, (v) => (v.items.length
+      !chosen && (!limits || limits.length > 0 || total?.monthly_limit || past.filter((x) => x.type === 'expense').length >= ENOUGH) &&
+        card('c-budget', t('Ngân sách'), (limits?.length > 0 || total?.monthly_limit > 0) && all(href('ngan-sach', { thang: current ? '' : month })), orError(limits, (v) => budgets(v, month, total))),
+      card('c-recent', t('Gần đây'), latest?.total > RECENT && all(href('giao-dich', { ...range, ...only })), orError(latest, (v) => (v.items.length
         ? dayGroups(v.items, { level: 'h3', totalOf: (d, items) => byDay.get(d) ?? spentIn(items) })
         : emptyState(null, t('Chưa có khoản nào trong {month}', { month: monthName(month) }), button(t('Ghi khoản mới'), () => openTxForm())))))));
 }

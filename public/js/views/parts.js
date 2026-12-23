@@ -55,7 +55,8 @@ export function insightLine({ text, strong, href: to }) {
 }
 
 /* ---------- Mỗi ô một ngày ---------- */
-export function calendar(sum) {
+/** `more`: tham số thêm vào link của từng ngày (đang xem riêng một ví). */
+export function calendar(sum, more = {}) {
   const now = today();
   const levels = dayLevels(sum.by_day.map((d) => d.expense));
   const lead = (weekday(sum.by_day[0].date) + 6) % 7;
@@ -71,7 +72,7 @@ export function calendar(sum) {
     const cls = `day-cell l${levels[i]} ${future ? 'future' : ''} ${live >= 0 && row(i) > live ? 'low' : ''} ${isFreshDay(d.date) ? 'pop' : ''}`;
     const style = i ? undefined : { 'grid-column-start': String(lead + 1) };
     return h('li', { style }, future ? h('span', { class: cls }, inside)
-      : h('a', { class: cls, href: href('giao-dich', { from: d.date, to: d.date }), 'aria-label': what, title: what, 'aria-current': d.date === now ? 'date' : undefined }, inside));
+      : h('a', { class: cls, href: href('giao-dich', { from: d.date, to: d.date, ...more }), 'aria-label': what, title: what, 'aria-current': d.date === now ? 'date' : undefined }, inside));
   });
   const used = sum.by_day.filter((d) => d.income || d.expense);
   const label = t('Thu chi theo ngày, {month}', { month: monthName(sum.month) });
@@ -86,13 +87,13 @@ export function calendar(sum) {
 /* ---------- Chi vào đâu ---------- */
 const TOP = 5;
 /** Thanh ngang xếp hạng, một màu mực nên không phụ thuộc màu danh mục người dùng tự chọn. Trả về { list, more }. */
-export function ranking(sum, find) {
+export function ranking(sum, find, extra = {}) {
   const range = monthRange(sum.month);
   const all = sum.by_category.filter((x) => x.type === 'expense');
   const max = all[0]?.total || 1;
   const rows = all.map((x, i) => {
     const c = find(x.category_id);
-    return h('li', { hidden: i >= TOP }, h('a', { href: href('giao-dich', { ...range, category_id: c.id }) },
+    return h('li', { hidden: i >= TOP }, h('a', { href: href('giao-dich', { ...range, category_id: c.id, ...extra }) },
       h('span', { class: 'face', 'aria-hidden': 'true' }, c.icon),
       h('span', { class: 'who' }, h('span', { class: 'name' }, c.name), ' ', h('span', { class: 'share' }, percent(Math.round((x.total / sum.expense) * 100) / 100))),
       h('span', { class: 'amt' }, money(x.total)),

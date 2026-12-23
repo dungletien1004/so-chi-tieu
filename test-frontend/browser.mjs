@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appServer, finish, NEW, publicOf, ready, sleep, startChrome, staticHost, until, work } from './chrome.mjs';
+import { V2 } from './browser-v2.mjs';
 import { edit, WATCH } from './perf.mjs';
 
 // Bản cuối cùng dùng từng phiên bản IndexedDB cũ.
@@ -183,21 +184,22 @@ step('khoản định kỳ đến hạn được sinh khi mở ứng dụng; dan
   await main.run(() => document.querySelector('dialog[open]').close());
 });
 
-step('chuyển khoản và điều chỉnh số dư hiện được trong danh sách cũ, bấm vào xem được và xoá được', async () => {
+step('chuyển khoản và điều chỉnh số dư hiện trong danh sách, bấm vào sửa được và xoá được; mọi màn hình mở được', async () => {
   await api(main, 'createWallet', { name: 'Ngân hàng', type: 'bank', icon: '🏦', color: '#0ea5e9', initial_balance: 500 });
   const move = await api(main, 'createTransaction', { date: '2099-01-01', type: 'transfer', amount: 40, wallet_id: 1, to_wallet_id: 2 });
   await api(main, 'createTransaction', { date: '2099-01-01', type: 'adjustment', amount: -5, wallet_id: 2 });
-  for (const route of ['tong-quan', 'ngan-sach', 'danh-muc', 'du-lieu', 'cai-dat', 'them', 'giao-dich?all=1']) {
+  for (const route of ['tong-quan', 'ngan-sach', 'vi', 'dinh-ky', 'thung-rac', 'danh-muc', 'du-lieu', 'cai-dat', 'them', 'giao-dich?all=1']) {
     await main.run((r) => { location.hash = `#/${r}`; }, route);
     await sleep(200);
     await ready(main);
     assert.ok(!(await main.text()).includes('gặp lỗi'), route);
+    if (route === 'du-lieu') assert.equal(await main.run(() => !!document.getElementById('d-before')), true, 'sổ nâng cấp từ bản 1 có nút tải bản cũ');
   }
   const text = await main.text();
   assert.ok(text.includes('Chuyển khoản') && text.includes('Điều chỉnh số dư'));
   await main.click(`#tx-${move.id}`);
-  await main.wait('hộp thông tin', () => document.querySelector('dialog[open]')?.innerText.includes('Chưa sửa được khoản này'));
-  assert.ok((await main.run(() => document.querySelector('dialog[open]').innerText)).includes('Tiền mặt → Ngân hàng'));
+  await main.wait('form chuyển khoản', () => document.querySelector('dialog[open] h2')?.textContent === 'Sửa chuyển khoản');
+  assert.deepEqual(await main.run(() => [...document.querySelectorAll('.wallet-pair select')].map((s) => s.selectedOptions[0].textContent)), ['💵 Tiền mặt', '🏦 Ngân hàng']);
   await main.click('dialog[open] button', 'Xoá');
   await until('vào thùng rác', async () => (await api(main, 'trash')).items[0].id === move.id);
   await main.click('#toasts button', 'Hoàn tác');
@@ -240,6 +242,22 @@ step('chế độ máy chủ: thêm, sửa, xoá qua giao diện', async () => {
   assert.equal(await server.run(async () => (await import('./js/api.js')).api.mode), 'server');
   await exerciseUi(server);
 });
+
+for (const [mode, start] of [['trình duyệt', async () => (await staticHost(NEW)).url], ['máy chủ', () => appServer('v2ui.db')]]) {
+  let page;
+  for (const [name, fn] of V2) {
+    step(`${mode}: ${name}`, async () => {
+      page ??= await open(await start());
+      await ready(page);
+      try { await fn(page, api); } catch (e) {
+        e.message += `\n--- màn hình ---\n${(await page.text().catch(() => '')).slice(0, 1500)}\n${page.errors.join('\n')}`;
+        throw e;
+      }
+      assert.deepEqual(page.errors, []);
+      if (fn === V2.at(-1)[1]) await page.close();
+    });
+  }
+}
 
 step('sao lưu trình duyệt → máy chủ → trình duyệt giữ nguyên từng trường', async () => {
   const fromLocal = await api(main, 'backup');
@@ -449,7 +467,8 @@ try {
   old2 = publicOf(OLD_COMMITS.v2);
   old3 = publicOf(OLD_COMMITS.v3);
   open = await startChrome();
-  for (const [name, fn] of steps) {
+  // ONLY=mẫu tên bước: chỉ chạy các bước đó, dùng khi đang sửa một phần.
+  for (const [name, fn] of steps.filter(([n]) => !process.env.ONLY || new RegExp(process.env.ONLY).test(n))) {
     await fn();
     for (const p of [main, server]) if (p) assert.deepEqual(p.errors, [], `lỗi trong console: ${name}`);
     console.log(`✔ ${name}`);

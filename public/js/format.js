@@ -177,6 +177,8 @@ const DOW = {
 export const weekHeads = () => (settings.lang === 'en' ? ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'] : ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']);
 /** 0 = Chủ nhật … 6 = thứ Bảy. */
 export const weekday = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
+/** Tên thứ viết giữa câu: "thứ Tư", "Wednesday". */
+export const weekdayName = (d) => { const name = DOW[settings.lang][weekday(d)]; return settings.lang === 'en' ? name : name[0].toLowerCase() + name.slice(1); };
 /** "Thứ Tư 23/12". */
 export const weekdayDate = (d) => `${DOW[settings.lang][weekday(d)]}${settings.lang === 'en' ? ', ' : ' '}${shortDate(d)}`;
 /** "Hôm nay", "Hôm qua" hoặc tên thứ. */

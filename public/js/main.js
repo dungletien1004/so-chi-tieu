@@ -16,8 +16,11 @@ import { categories } from './views/categories.js';
 import { dashboard } from './views/dashboard.js';
 import { data } from './views/data.js';
 import { more } from './views/more.js';
+import { recurring } from './views/recurring.js';
 import { settingsView } from './views/settings.js';
 import { transactions } from './views/transactions.js';
+import { trash } from './views/trash.js';
+import { wallets } from './views/wallets.js';
 
 // Tên, biểu tượng và vị trí trong thanh điều hướng nằm ở menu.js.
 const VIEWS = {
@@ -25,6 +28,9 @@ const VIEWS = {
   'giao-dich': transactions,
   'ngan-sach': budgets,
   them: more,
+  vi: wallets,
+  'dinh-ky': recurring,
+  'thung-rac': trash,
   'danh-muc': categories,
   'du-lieu': data,
   'cai-dat': settingsView,
@@ -106,7 +112,7 @@ async function show() {
     }
   }
   node.onshow?.();
-  if (openNew) openTxForm(null, { type: { chi: 'expense', thu: 'income' }[params.moi] });
+  if (openNew) openTxForm(null, { type: { chi: 'expense', thu: 'income', chuyen: 'transfer' }[params.moi] });
 }
 
 /** Vừa mở sổ mẫu hoặc quay về sổ của mình: bắt đầu lại từ Tổng quan với dữ liệu của sổ đó. */

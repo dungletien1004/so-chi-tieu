@@ -12,7 +12,7 @@ export function sourceStrings() {
     // t(điều_kiện ? 'a' : 'b'), bảng câu dự phòng và nhãn truyền gián tiếp
     if (f === 'api-http.js') for (const m of src.matchAll(/'([^']*[À-ỹ][^']*)'/g)) found.add(m[1]);
     if (f === 'main.js') for (const m of src.matchAll(/\[\w+, '([^']+)'\]/g)) found.add(m[1]);
-    if (f.endsWith('categories.js')) for (const m of src.matchAll(/\['#\w{6}', '([^']+)'\]/g)) found.add(m[1]);
+    if (f === 'look.js') for (const m of src.matchAll(/\['#\w{6}', '([^']+)'\]/g)) found.add(m[1]);
     if (f === 'core.js') {
       for (const m of src.matchAll(/between\([^)]*\), '([^']+)'\)/g)) found.add(m[1]);
       for (const m of /const meals = \[(.*)\]/.exec(src)[1].matchAll(/'([^']+)'/g)) found.add(m[1]);

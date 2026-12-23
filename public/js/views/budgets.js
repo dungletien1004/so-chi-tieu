@@ -8,13 +8,14 @@ import { category, changed, loadCategories, pickable } from '../store.js';
 import { budgetState, busy, button, confirmDialog, emoji, errorBox, field, moneyInput, monthPassed, monthPicker, openDialog, progress, showErrors, toast } from '../ui.js';
 import { ledgerPage } from './parts.js';
 
+/** Hạn mức của một danh mục; `c` null là hạn mức tổng của cả tháng. */
 async function edit(c, current, suggest) {
   const limit = moneyInput(current ?? suggest);
   const fields = { monthly_limit: field(t('Hạn mức mỗi tháng'), limit.input, { control: limit.control }) };
   const err = errorBox();
   const save = h('button', { type: 'submit', class: 'btn primary save' }, t('Lưu hạn mức'));
   const ctl = openDialog({
-    title: current ? t('Sửa hạn mức') : t('Đặt hạn mức'), cls: 'small',
+    title: !c ? t('Hạn mức cả tháng') : current ? t('Sửa hạn mức') : t('Đặt hạn mức'), cls: 'small',
     body: h('form', { class: 'dialog-body', novalidate: true, onsubmit: async (e) => {
       e.preventDefault();
       if (save.getAttribute('aria-busy') === 'true') return;
@@ -22,27 +23,27 @@ async function edit(c, current, suggest) {
       if (!showErrors(fields, err, v.error ? { monthly_limit: v.error } : {})) return;
       ctl.lock(true);
       try {
-        await busy(save, t('Đang lưu…'), () => api.setBudget(c.id, { monthly_limit: v.value }));
+        await busy(save, t('Đang lưu…'), () => (c ? api.setBudget(c.id, { monthly_limit: v.value }) : api.setBudgetTotal({ monthly_limit: v.value })));
         ctl.lock(false);
         ctl.close(true);
       } catch (x) {
         ctl.lock(false);
         if (ctl.open) showErrors(fields, err, x.fields, x.message); else toast(x.message, 'bad');
       }
-    } }, h('p', { class: 'subject' }, emoji(c), h('b', {}, c.name)), fields.monthly_limit.el,
-    h('p', { class: 'hint' }, t('Hạn mức này áp dụng cho mọi tháng.')), err,
+    } }, c && h('p', { class: 'subject' }, emoji(c), h('b', {}, c.name)), fields.monthly_limit.el,
+    h('p', { class: 'hint' }, !c && `${t('Tính trên mọi khoản chi, kể cả danh mục chưa đặt hạn mức.')} `, t('Hạn mức này áp dụng cho mọi tháng.')), err,
     current && h('div', { class: 'actions start' }, button([icon('trash'), t('Xoá hạn mức')], async () => { if (await remove(c)) ctl.close(); }, 'quiet danger-text')),
     h('div', { class: 'actions sticky' }, save)),
   });
   limit.input.focus();
   limit.input.select();
-  if (await ctl.closed) { toast(t('Đã lưu hạn mức cho {name}.', { name: c.name })); changed(); }
+  if (await ctl.closed) { toast(c ? t('Đã lưu hạn mức cho {name}.', { name: c.name }) : t('Đã lưu hạn mức cả tháng.')); changed(); }
 }
 
 async function remove(c) {
   const done = await confirmDialog({
-    title: t('Xoá hạn mức?'), message: h('p', {}, t('{name} sẽ không còn hạn mức. Giao dịch vẫn giữ nguyên.', { name: c.name })),
-    confirmLabel: t('Xoá hạn mức'), action: () => api.deleteBudget(c.id),
+    title: t('Xoá hạn mức?'), message: h('p', {}, c ? t('{name} sẽ không còn hạn mức. Giao dịch vẫn giữ nguyên.', { name: c.name }) : t('Cả tháng sẽ không còn hạn mức chung. Hạn mức từng danh mục vẫn giữ nguyên.')),
+    confirmLabel: t('Xoá hạn mức'), action: () => (c ? api.deleteBudget(c.id) : api.deleteBudgetTotal()),
   });
   if (done) { toast(t('Đã xoá hạn mức.')); changed(); }
   return done;
@@ -76,9 +77,11 @@ function suggestions({ n, of }, taken) {
 
 export async function budgets(params, signal) {
   const month = isMonth(params.thang) ? params.thang : thisMonth();
-  const [, list] = await Promise.all([loadCategories(signal), api.budgets(month, signal)]);
+  const [, list, whole] = await Promise.all([loadCategories(signal), api.budgets(month, signal), api.budgetTotal(month, signal)]);
   const taken = new Set(list.map((b) => b.category_id));
-  const total = list.reduce((a, b) => ({ limit: a.limit + b.monthly_limit, spent: a.spent + b.spent }), { limit: 0, spent: 0 });
+  const parts = list.reduce((a, b) => ({ limit: a.limit + b.monthly_limit, spent: a.spent + b.spent }), { limit: 0, spent: 0 });
+  // Đã đặt hạn mức cả tháng thì trang vở tính trên mọi khoản chi; chưa đặt thì cộng các hạn mức danh mục.
+  const total = whole.monthly_limit ? { limit: whole.monthly_limit, spent: whole.spent } : parts;
   list.sort((a, b) => b.spent / b.monthly_limit - a.spent / a.monthly_limit);
   const passed = monthPassed(month, today());
   const [y, m] = month.split('-').map(Number);
@@ -102,12 +105,17 @@ export async function budgets(params, signal) {
 
   return h('div', { class: 'narrow' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Ngân sách')),
     monthPicker(month, (to) => go('ngan-sach', { thang: to === thisMonth() ? '' : to }))),
-  list.length ? [
+  total.limit > 0 && [
     ledgerPage(t('Tổng hạn mức {month}', { month: monthName(month) }), [
-      { sign: '', label: t('Hạn mức'), value: total.limit },
+      { sign: '', label: whole.monthly_limit ? t('Hạn mức cả tháng') : t('Cộng các hạn mức'), value: total.limit },
       { sign: '−', label: t('Đã chi'), value: total.spent },
-      { sign: '=', label: t('Còn'), value: total.limit - total.spent, note: total.spent > total.limit && t('Đã vượt tổng hạn mức') },
+      { sign: '=', label: t('Còn'), value: total.limit - total.spent, note: total.spent > total.limit ? t('Đã vượt tổng hạn mức')
+        : daysLeft > 0 && t('Khoảng {amount} mỗi ngày tới hết tháng', { amount: about(Math.floor((total.limit - total.spent) / daysLeft)) }) },
     ]),
+  ],
+  h('div', { class: 'actions start total-actions' }, button(whole.monthly_limit ? t('Sửa hạn mức cả tháng') : t('Đặt hạn mức cho cả tháng'), () => edit(null, whole.monthly_limit ?? undefined, undefined), list.length || whole.monthly_limit ? 'quiet slim' : '', { id: 'b-total' }),
+    whole.monthly_limit > 0 && parts.limit > whole.monthly_limit && h('p', { class: 'hint' }, t('Cộng các hạn mức danh mục là {amount}, nhiều hơn hạn mức cả tháng.', { amount: money(parts.limit) }))),
+  list.length ? [
     passed !== null && h('p', { class: 'hint mark-note' }, h('i', { 'aria-hidden': 'true' }), t('Vạch đứng là hôm nay: thanh chạy quá vạch nghĩa là đang chi nhanh hơn ngày.')),
     h('ul', { class: 'card budget-list' }, list.map(line)),
   ] : h('div', { class: 'section-lead' }, h('h2', {}, t('Đặt hạn mức cho một danh mục')), h('p', { class: 'hint' }, t('Sổ báo khi bạn dùng tới 80%.'))),

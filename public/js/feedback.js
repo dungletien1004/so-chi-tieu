@@ -3,7 +3,8 @@ import { api } from './api.js';
 import { h } from './dom.js';
 import { dayLabel, money, today } from './format.js';
 import { t } from './i18n.js';
-import { category, changed } from './store.js';
+import { nextText } from './recurform.js';
+import { category, changed, manyWallets, wallet, walletPath } from './store.js';
 import { openTxForm } from './txform.js';
 import { button, errorText, toast } from './ui.js';
 
@@ -31,16 +32,17 @@ export function isFreshDay(date) {
   return true;
 }
 
-async function undo(tx) {
+async function undo(tx, also, rule) {
   try {
-    await api.deleteTransaction(tx.id);
+    if (also.length) await api.bulkTransactions({ ids: [tx, ...also].map((x) => x.id), action: 'delete' }); else await api.deleteTransaction(tx.id);
+    if (rule) await api.deleteRecurring(rule.id);
     toast(t('Đã bỏ khoản vừa ghi.'));
     changed();
   } catch (e) { toast(errorText(e), 'bad'); }
 }
 
-/** "Đã ghi 35.000 ₫, Ăn uống. Hôm nay đã chi 120.000 ₫. [Sửa] [Hoàn tác]" */
-export async function savedToast(tx) {
+/** "Đã ghi 35.000 ₫, Ăn uống. Hôm nay đã chi 120.000 ₫. [Sửa] [Hoàn tác]". `also`: khoản ghi kèm; `rule`: quy tắc vừa tạo; hoàn tác bỏ tất cả. */
+export async function savedToast(tx, { also = [], rule = null } = {}) {
   const book = api;
   let more = '';
   if (tx.date !== today()) more = t('Ngày: {date}.', { date: dayLabel(tx.date) });
@@ -49,6 +51,10 @@ export async function savedToast(tx) {
     if (day?.total > 1) more = t('Hôm nay đã chi {amount}.', { amount: money(day.sum_expense) });
   }
   if (api !== book) return;
-  const text = t('Đã ghi {amount}, {category}.', { amount: (tx.type === 'income' ? '+' : '') + money(tx.amount), category: category(tx.category_id).name });
-  toast(`${text} ${more}`.trim(), 'saved', [button(t('Sửa'), () => openTxForm(tx)), button(t('Hoàn tác'), () => undo(tx))], 6000);
+  if (also.length) more = `${more} ${t('Phí {amount} ghi thành khoản chi riêng.', { amount: money(also[0].amount) })}`;
+  if (rule?.next_date) more = `${more} ${nextText(rule.next_date)}.`;
+  const names = [tx.category_id && category(tx.category_id).name, manyWallets() && wallet(tx.wallet_id)?.name].filter(Boolean).join(', ');
+  const text = tx.type === 'transfer' ? t('Đã chuyển {amount}, {path}.', { amount: money(tx.amount), path: walletPath(tx) })
+    : t('Đã ghi {amount}, {category}.', { amount: (tx.type === 'income' ? '+' : '') + money(tx.amount), category: names });
+  toast(`${text} ${more.trim()}`.trim(), 'saved', [button(t('Sửa'), () => openTxForm(tx)), button(t('Hoàn tác'), () => undo(tx, also, rule))], 6000);
 }

@@ -13,7 +13,10 @@ export const MENU = [
   { route: 'giao-dich', place: 'tab', icon: 'list', label: () => t('Giao dịch') },
   { route: 'ngan-sach', place: 'tab', icon: 'gauge', label: () => t('Ngân sách') },
   { route: 'them', place: 'phone', icon: 'more', label: () => t('Thêm') },
+  { route: 'vi', place: 'more', icon: 'wallet', label: () => t('Ví', { n: 2 }) },
+  { route: 'dinh-ky', place: 'more', icon: 'repeat', label: () => t('Định kỳ') },
   { route: 'danh-muc', place: 'more', icon: 'tag', label: () => t('Danh mục', { n: 2 }) },
+  { route: 'thung-rac', place: 'more', icon: 'trash', label: () => t('Thùng rác') },
   { route: 'du-lieu', place: 'more', icon: 'save', label: () => t('Sao lưu và dữ liệu') },
   { route: 'cai-dat', place: 'last', icon: 'sliders', label: () => t('Cài đặt') },
 ];

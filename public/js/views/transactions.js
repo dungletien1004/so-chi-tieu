@@ -3,9 +3,12 @@ import { h, icon } from '../dom.js';
 import { addMonths, isDate, money, monthOption, monthRange, num, shortDate, thisMonth } from '../format.js';
 import { t } from '../i18n.js';
 import { href } from '../nav.js';
-import { categoriesOf, category, loadCategories, walletsFor } from '../store.js';
+import { MAX_PICK, pickBar } from '../bulk.js';
+import { categoriesOf, category, loadCategories, manyWallets, tryWallets, wallet } from '../store.js';
 import { openTxForm } from '../txform.js';
-import { button, emptyState, errorState, field, openDialog } from '../ui.js';
+import { button, emoji, emptyState, errorState, errorText, field, openDialog, toast } from '../ui.js';
+import { adjustWallet, walletSelect } from '../walletpick.js';
+import { editWallet } from './wallets.js';
 import { dayGroups, spentIn } from './rows.js';
 
 const PAGE = 50;
@@ -34,13 +37,16 @@ function rangeText(f) {
 function readFilter(params) {
   const from = isDate(params.from) ? params.from : '';
   const to = isDate(params.to) ? params.to : '';
-  const type = ['income', 'expense'].includes(params.type) ? params.type : '';
+  const type = ['income', 'expense', 'transfer', 'adjustment'].includes(params.type) ? params.type : '';
   return {
     ...(from || to || params.all ? { from, to } : presets().month), type, q: params.q || '',
     category_id: /^\d+$/.test(params.category_id || '') && category(Number(params.category_id)).icon !== '❔' ? params.category_id : '',
+    wallet_id: wallet(Number(params.wallet_id)) ? params.wallet_id : '',
     page: Math.max(1, Number.parseInt(params.page, 10) || 1),
   };
 }
+const PLAIN = { type: '', category_id: '', wallet_id: '', q: '' };
+const typeNames = () => ({ expense: t('Chi'), income: t('Thu'), transfer: t('Chuyển khoản'), adjustment: t('Điều chỉnh số dư', { n: 1 }) });
 
 /* ---------- Bảng lọc ---------- */
 const select = (id, options, value) => {
@@ -56,7 +62,9 @@ function pickFilter(current) {
   const to = h('input', { type: 'date', value: d.to });
   const fTo = field(t('Đến ngày'), to);
   const dates = h('div', { class: 'dates' }, field(t('Từ ngày'), from).el, fTo.el);
-  const type = select('f-type', [['', t('Cả thu và chi')], ['expense', t('Chi')], ['income', t('Thu')]], d.type);
+  const many = manyWallets() || d.wallet_id;
+  const type = select('f-type', [['', many ? t('Mọi loại') : t('Cả thu và chi')], ...Object.entries(typeNames()).slice(0, many || d.type === 'transfer' || d.type === 'adjustment' ? 4 : 2)], d.type);
+  const purse = many && walletSelect(Number(d.wallet_id) || '', (v) => { d.wallet_id = v ? String(v) : ''; count(); }, { none: t('Mọi ví'), id: 'f-wallet' });
   const cat = h('div', {});
   const catField = field(t('Danh mục', { n: 1 }), h('select', { id: 'f-cat' }), { control: cat });
   const fillCats = () => {
@@ -64,6 +72,7 @@ function pickFilter(current) {
       h('optgroup', { label }, categoriesOf(key).map((c) => h('option', { value: String(c.id) }, `${c.icon} ${c.name}`)));
     const el = select('f-cat', [['', t('Mọi danh mục')], part('expense', t('Chi')), part('income', t('Thu'))], d.category_id);
     if (el.selectedIndex < 0) el.value = d.category_id = '';
+    catField.el.hidden = d.type === 'transfer' || d.type === 'adjustment';
     el.addEventListener('change', () => { d.category_id = el.value; count(); });
     cat.replaceChildren(el);
   };
@@ -92,16 +101,23 @@ function pickFilter(current) {
   const ctl = openDialog({
     title: t('Lọc'), cls: 'small', light: true,
     body: h('form', { class: 'dialog-body', onsubmit: (e) => { e.preventDefault(); if (!wrong()) ctl.close(d); } },
-      field(t('Khoảng thời gian'), range).el, dates, field(t('Loại'), type).el, catField.el,
-      h('div', { class: 'actions sticky' }, button(t('Bỏ lọc'), () => ctl.close({ ...presets().month, type: '', category_id: '', q: '' }), 'quiet'), done)),
+      field(t('Khoảng thời gian'), range).el, dates, field(t('Loại'), type).el, catField.el, purse && field(t('Ví', { n: 1 }), purse).el,
+      h('div', { class: 'actions sticky' }, button(t('Bỏ lọc'), () => ctl.close({ ...presets().month, ...PLAIN }), 'quiet'), done)),
   });
   range.focus();
   return ctl.closed;
 }
 
+/** Đầu danh sách khi đang xem một ví: số dư hiện tại và hai việc hay làm với nó. */
+function walletHead(id) {
+  const w = wallet(Number(id));
+  return w && h('section', { class: 'card wallet-head' }, emoji(w), h('div', { class: 'grow' }, h('h2', {}, w.name), h('p', { class: `figure ${w.balance < 0 ? 'over' : ''}` }, h('span', { class: 'sr' }, `${t('Số dư')}: `), money(w.balance))),
+    h('div', { class: 'actions start' }, button(t('Điều chỉnh số dư', { n: 2 }), () => adjustWallet(w.id), 'slim'), button(t('Sửa ví'), () => editWallet(w), 'quiet slim')));
+}
+
 /* ---------- Màn hình ---------- */
 export async function transactions(params, signal) {
-  await loadCategories(signal);
+  await Promise.all([loadCategories(signal), tryWallets()]);
   const f = readFilter(params);
   const q = h('input', { type: 'search', id: 'f-q', value: f.q, placeholder: t('Tìm ghi chú'), 'aria-label': t('Tìm ghi chú'), autocomplete: 'off' });
   const chips = h('div', { class: 'filter-chips', role: 'group', 'aria-label': t('Đang lọc') });
@@ -113,8 +129,73 @@ export async function transactions(params, signal) {
     update();
   }, '', { id: 'f-open', 'aria-haspopup': 'dialog' });
   const set = (change) => () => { Object.assign(f, change()); q.value = f.q; update(); };
-  const isPlain = () => presetOf(f) === 'month' && !f.type && !f.category_id && !f.q;
-  const reset = set(() => ({ ...presets().month, type: '', category_id: '', q: '' }));
+  const isPlain = () => presetOf(f) === 'month' && !f.type && !f.category_id && !f.q && !f.wallet_id;
+  const reset = set(() => ({ ...presets().month, ...PLAIN }));
+
+  /* ---------- Chọn nhiều ---------- */
+  let picks = null; // Map mã -> giao dịch khi đang chọn; null khi xem bình thường
+  let shown = null; // kết quả đang hiện: { res, pages }
+  const picking = { has: (id) => picks.has(id), toggle(tx, on) { if (on) picks.set(tx.id, tx); else picks.delete(tx.id); paintBar(); } };
+  const bar = pickBar({ picked: () => [...picks.values()], wallets: manyWallets(), ondone: () => stopPicking(), onall: pickAll });
+  const start = button(t('Chọn'), () => startPicking(), 'quiet slim', { id: 'pick-start', 'aria-label': t('Chọn nhiều giao dịch') });
+  const allPicked = () => picks.size >= Math.min(shown.res.total, MAX_PICK);
+  function paintBar() {
+    const n = Math.min(shown.res.total, MAX_PICK);
+    bar.paint(allPicked() ? t('Bỏ chọn hết') : t('Chọn cả {n}', { n: num(n) }));
+  }
+  function startPicking(tx) {
+    if (!shown?.res.total) return;
+    picks = new Map(tx ? [[tx.id, tx]] : []);
+    node.append(bar.el);
+    node.classList.add('picking');
+    show(shown.res, shown.pages);
+    paintBar();
+    (document.getElementById(tx ? `tx-${tx.id}` : 'none') || list.querySelector('input[type=checkbox]'))?.focus({ preventScroll: true });
+  }
+  function stopPicking(refocus = true) {
+    if (!picks) return;
+    picks = null;
+    bar.el.remove();
+    node.classList.remove('picking');
+    show(shown.res, shown.pages);
+    if (refocus) start.focus({ preventScroll: true });
+  }
+  async function pickAll() {
+    if (allPicked()) { picks.clear(); show(shown.res, shown.pages); paintBar(); return; }
+    try {
+      const { page, ...filter } = f;
+      const all = [];
+      for (;;) {
+        const { items, total } = await api.transactions({ ...filter, limit: 500, offset: all.length }, signal);
+        all.push(...items);
+        if (!items.length || all.length >= Math.min(total, MAX_PICK)) break;
+      }
+      if (!picks) return;
+      for (const x of all.slice(0, MAX_PICK)) picks.set(x.id, x);
+      show(shown.res, shown.pages);
+      paintBar();
+    } catch (e) { if (!signal.aborted) toast(errorText(e), 'bad'); }
+  }
+  /** Giữ lâu 450ms một dòng là bắt đầu chọn từ dòng đó. */
+  function longPress(el) {
+    let timer;
+    let held = false;
+    let at;
+    const stop = () => clearTimeout(timer);
+    el.addEventListener('pointerdown', (e) => {
+      stop();
+      held = false;
+      const id = !picks && e.button === 0 && Number(e.target.closest('.tx-main')?.dataset.id);
+      if (!id) return;
+      at = [e.clientX, e.clientY];
+      timer = setTimeout(() => { held = true; navigator.vibrate?.(10); startPicking(shown.res.items.find((x) => x.id === id)); }, 450);
+    });
+    el.addEventListener('pointermove', (e) => { if (at && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 10) stop(); });
+    for (const n of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(n, stop);
+    // Nhả tay sau khi giữ lâu vẫn sinh ra một cú bấm: bỏ đi để không mở form hay bỏ chọn dòng vừa chọn.
+    el.addEventListener('click', (e) => { if (held) { held = false; e.preventDefault(); e.stopPropagation(); } }, true);
+    el.addEventListener('contextmenu', (e) => { if (matchMedia('(pointer: coarse)').matches && e.target.closest('.tx-main')) e.preventDefault(); });
+  }
 
   function paintChips() {
     const focused = document.activeElement?.closest?.('.filter-chips') && document.activeElement.id;
@@ -122,8 +203,12 @@ export async function transactions(params, signal) {
     const chip = (id, label, on, change, removable) => button([label, removable && icon('close')], set(change), 'chip',
       { id, ...(removable ? { 'aria-label': `${t('Bỏ lọc')}: ${label}` } : { 'aria-pressed': String(on) }) });
     const c = f.category_id && category(Number(f.category_id));
+    const w = f.wallet_id && wallet(Number(f.wallet_id));
+    head.replaceChildren(...[walletHead(f.wallet_id)].filter(Boolean));
     chips.replaceChildren(...[
       month ? chip('c-range', t('Tháng này'), true, () => presets().all) : chip('c-range', rangeText(f), true, () => presets().month, true),
+      w && chip('c-wallet', `${w.icon} ${w.name}`, true, () => ({ wallet_id: '' }), true),
+      (f.type === 'transfer' || f.type === 'adjustment') && chip('c-type', typeNames()[f.type], true, () => ({ type: '' }), true),
       chip('c-out', t('Chi'), f.type === 'expense', () => ({ type: f.type === 'expense' ? '' : 'expense', category_id: '' })),
       chip('c-in', t('Thu'), f.type === 'income', () => ({ type: f.type === 'income' ? '' : 'income', category_id: '' })),
       c && chip('c-cat', `${c.icon} ${c.name}`, true, () => ({ category_id: '' }), true),
@@ -131,8 +216,10 @@ export async function transactions(params, signal) {
     if (focused) (document.getElementById(focused) || chips.firstChild).focus();
   }
 
+  const head = h('div', {});
   const sum = h('p', { class: 'sums', role: 'status' });
   const list = h('div', { class: 'card list' });
+  longPress(list);
   let ctl = null;
   async function load(quietErrors = false) {
     ctl?.abort();
@@ -143,7 +230,6 @@ export async function transactions(params, signal) {
     try {
       const { page, ...filter } = f;
       const res = await api.transactions({ ...filter, limit: PAGE, offset: (page - 1) * PAGE }, mine.signal);
-      await walletsFor(res.items);
       if (mine.signal.aborted) return;
       const pages = Math.max(1, Math.ceil(res.total / PAGE));
       if (page > pages) { f.page = pages; remember(); await load(quietErrors); return; }
@@ -169,6 +255,8 @@ export async function transactions(params, signal) {
       f.q && presetOf(f) !== 'all' && button(t('Tìm trong mọi lúc'), set(() => presets().all), 'primary'), button(t('Bỏ lọc'), reset));
   }
   function show(res, pages) {
+    shown = { res, pages };
+    start.hidden = !res.total || !!picks;
     sum.replaceChildren(...(res.total ? [h('span', {}, t('{count} khoản', { count: num(res.total), n: res.total })),
       res.sum_income > 0 && h('span', {}, `${t('Thu')} `, h('b', {}, money(res.sum_income))),
       res.sum_expense > 0 && h('span', {}, `${t('Chi')} `, h('b', {}, money(res.sum_expense)))].filter(Boolean) : []));
@@ -183,7 +271,7 @@ export async function transactions(params, signal) {
     // Ngày bị cắt đôi giữa hai trang thì không biết tổng, nên không ghi số sai.
     const [first, last] = [res.items[0].date, res.items.at(-1).date];
     const cut = (d) => (d === first && f.page > 1) || (d === last && f.page < pages);
-    list.replaceChildren(dayGroups(res.items, { tools: true, totalOf: (d, items) => (cut(d) ? null : spentIn(items)) }),
+    list.replaceChildren(dayGroups(res.items, { tools: true, picking: picks && picking, totalOf: (d, items) => (cut(d) ? null : spentIn(items)) }),
       ...(pages > 1 ? [h('nav', { class: 'pager', 'aria-label': t('Phân trang') }, step(-1, t('Trang trước'), 'pg-prev'),
         h('span', {}, t('Trang {page} trên {pages}', { page: f.page, pages })), step(1, t('Trang sau'), 'pg-next'))] : []));
   }
@@ -191,9 +279,10 @@ export async function transactions(params, signal) {
   // Ghi bộ lọc vào địa chỉ mà không tạo thêm bước Back hay dựng lại màn hình.
   function remember() {
     const range = { month: {}, all: { all: 1 } }[presetOf(f)] || { from: f.from, to: f.to };
-    history.replaceState(null, '', href('giao-dich', { ...range, type: f.type, category_id: f.category_id, q: f.q, page: f.page > 1 ? f.page : '' }));
+    history.replaceState(null, '', href('giao-dich', { ...range, type: f.type, category_id: f.category_id, wallet_id: f.wallet_id, q: f.q, page: f.page > 1 ? f.page : '' }));
   }
   function update() {
+    stopPicking(false); // đổi bộ lọc thì các khoản đã chọn có thể không còn thấy trên màn hình
     f.page = 1;
     remember();
     paintChips();
@@ -202,8 +291,10 @@ export async function transactions(params, signal) {
   let timer;
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { if (!signal.aborted) { f.q = q.value.trim(); update(); } }, 250); });
 
+  const node = h('div', { class: 'tx-page', onkeydown: (e) => { if (e.key === 'Escape' && picks && !document.querySelector('dialog[open]')) stopPicking(); } });
   paintChips();
   await load(true);
-  return h('div', { class: 'tx-page' }, h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Giao dịch'))),
-    h('form', { class: 'finder', role: 'search', onsubmit: (e) => e.preventDefault() }, q, open), chips, sum, list);
+  node.append(h('div', { class: 'page-head' }, h('h1', { tabindex: '-1', class: 'tab-title' }, t('Giao dịch'))),
+    h('form', { class: 'finder', role: 'search', onsubmit: (e) => e.preventDefault() }, q, open), chips, head, h('div', { class: 'list-head' }, sum, start), list);
+  return node;
 }

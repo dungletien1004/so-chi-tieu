@@ -1,6 +1,6 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = 'c55c34f077a6';
+const VERSION = 'bed833c027c8';
 const SHELL = [
   './',
   './css/app.css',
@@ -15,6 +15,7 @@ const SHELL = [
   './js/api-local.js',
   './js/api.js',
   './js/backup.js',
+  './js/bulk.js',
   './js/cache.js',
   './js/charts-scale.js',
   './js/charts.js',
@@ -31,6 +32,7 @@ const SHELL = [
   './js/i18n.js',
   './js/idb.js',
   './js/insights.js',
+  './js/look.js',
   './js/main.js',
   './js/memstore.js',
   './js/menu.js',
@@ -41,6 +43,8 @@ const SHELL = [
   './js/prefs.js',
   './js/quick.js',
   './js/quickparse.js',
+  './js/recurform.js',
+  './js/reorder.js',
   './js/sample.js',
   './js/samplebook.js',
   './js/schedule.js',
@@ -70,10 +74,15 @@ const SHELL = [
   './js/views/data.js',
   './js/views/more.js',
   './js/views/parts.js',
+  './js/views/recurring.js',
   './js/views/rows.js',
   './js/views/settings.js',
   './js/views/transactions.js',
+  './js/views/trash.js',
+  './js/views/wallets.js',
   './js/views/welcome.js',
+  './js/walletname.js',
+  './js/walletpick.js',
   './manifest.webmanifest',
 ];
 const CACHE = `sochitieu-${VERSION}`;
