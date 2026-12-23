@@ -30,7 +30,7 @@ const REJECTED = {
   'Ma xac thuc 1234 cho giao dich -500,000 VND': 'OTP',
   'Siêu ưu đãi: giảm 50.000đ cho đơn từ 200.000đ': 'PROMOTION',
   'Thanh toán không thành công 45.000đ tại Quán X': 'FAILED',
-  'Chúc mừng năm mới': 'NO_AMOUNT', 'Hoá đơn 300.000đ đến hạn': 'NO_DIRECTION', '': 'EMPTY', '   ': 'EMPTY',
+  'Chúc mừng năm mới': 'NO_AMOUNT', 'Hoá đơn 300.000đ đến hạn': 'REQUEST', 'Hoá đơn 300.000đ': 'NO_DIRECTION', '': 'EMPTY', '   ': 'EMPTY',
 };
 const fields = (r, want) => { for (const [k, v] of Object.entries(want)) if (k !== 'text' && k !== 'evidence') assert.deepEqual(r[k], v, `${want.text}\n  ${k}: ${JSON.stringify(r)}`); };
 

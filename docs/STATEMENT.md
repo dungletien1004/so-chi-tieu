@@ -86,7 +86,7 @@ const result = await parseStatement(bytes, options);
     order,            // asc | desc (mới nhất ở trên) | mixed | null
     checked, matched, firstMismatch: { row, expected, actual } | null,
     opening, closing, closingMatches, totals: { debit, credit } | null, totalsMatch,
-    reason,           // NO_BALANCE_COLUMN | TOO_FEW_ROWS | MIXED_WALLETS | NO_ROWS | NO_TABLE | null
+    reason,           // NO_BALANCE_COLUMN | TOO_FEW_ROWS | MIXED_WALLETS | NO_ROWS | NO_TABLE | BALANCE_GAPS | null
   },
   warnings: [{ code, level /* info | check */, ...tham số }],
   skipped: [{ row, reason, cells }], skippedCount,
@@ -126,14 +126,14 @@ Mức `info` không ảnh hưởng `status`. Mức `check` làm kết quả khô
 | Đối chiếu | `BALANCE_MISMATCH` | `row, expected, actual` | Dòng đầu tiên có số dư không nối với dòng trước |
 | | `CLOSING_MISMATCH` | `closing` | Không khớp số dư cuối kỳ |
 | | `TOTALS_MISMATCH` | `totals` | Không khớp dòng tổng của file |
-| | `NOT_VERIFIED` | `reason` | Không có gì để đối chiếu |
+| | `NOT_VERIFIED` | `reason`, `count` | Không có gì để đối chiếu; `BALANCE_GAPS`: `count` dòng nằm ngoài chuỗi số dư nên chưa được kiểm (khi đó `balance.status` là `partial`) |
 | | `BALANCE_UNREADABLE` | `count` | Có ô số dư không đọc được |
 | Ghép cột | `NO_TABLE_FOUND` | `missing`: `date`, `amount` | Không tự tìm được bảng |
 | | `COLUMNS_INFERRED` | | Cột tiền được suy từ số dư, không phải từ tiêu đề |
 | | `DEBIT_CREDIT_SWAPPED` | | Số dư cho thấy nhãn nợ/có bị đảo; đã đổi lại |
 | | `SIGN_INVERTED` | | Số dư cho thấy dấu bị đảo; đã đổi lại |
 | | `DIRECTION_FROM_BALANCE` | `count` | Chiều tiền suy từ biến động số dư |
-| | `OTHER_TABLES` | `sheets` | Còn bảng giao dịch ở sheet khác, chưa đọc |
+| | `OTHER_TABLES` | `sheets` | Còn bảng giao dịch khác chưa đọc. Nếu `sheets` chứa chính `mapping.sheet` thì bảng đó nằm cùng sheet, thường là tài khoản thứ hai |
 | | `NEGATIVE_IN_COLUMN` | | Cột nợ/có lẫn số âm, coi là bút toán đảo |
 | | `FEE_COLUMNS_IGNORED` | `columns, count` | Có cột phí/thuế riêng, chưa cộng vào số tiền |
 | Dòng | `ROWS_UNREADABLE` | `counts`: `{ lý do: số dòng }` | Có dòng giống giao dịch nhưng không đọc được |
@@ -142,14 +142,17 @@ Mức `info` không ảnh hưởng `status`. Mức `check` làm kết quả khô
 | | `STATUS_SKIPPED` | `count, values` | Đã bỏ giao dịch không thành công (`info`) |
 | | `STATUS_UNKNOWN` | `values` | Đã bỏ dòng có trạng thái lạ |
 | | `POSSIBLE_INTERNAL_PAIR` | `row` | MoMo: có thể là hai mặt của một lần chuyển với Túi Thần Tài |
-| Ngày, số | `DATE_ORDER_SUSPECT` | `count` | Có ngày chỉ hợp lệ khi đọc tháng trước ngày |
+| Ngày, số | `DATE_ORDER_SUSPECT` | `count` | Có ngày chỉ hợp lệ khi đọc tháng trước ngày, hoặc mọi ngày đều đảo được và khi đảo thì khoảng thời gian ngắn hơn hẳn |
+| | `EXCEL_DATES_SUSPECT` | `count` | Như trên nhưng là ô ngày của Excel: `dateOrder` không sửa được, cần file gốc |
+| | `OUTSIDE_PERIOD` | `count, from, to` | Có giao dịch nằm ngoài kỳ sao kê ghi ở đầu file |
+| | `AMOUNTS_TINY` | | Mọi số tiền và số dư đều dưới 1.000 đồng; có thể `150.000` đã bị Excel đọc thành 150 |
 | | `MIXED_DATE_TYPES` | `text, cell` | Cột ngày lẫn chữ và ô ngày; Excel có thể đã đảo ngày/tháng |
 | | `DATE_SERIAL_GUESSED` | `count` | Ngày là số trần, được hiểu là ngày của Excel |
 | | `FUTURE_DATES` | `count` | Có ngày ở tương lai |
 | | `MIXED_SEPARATORS` | `separators` | File trộn hai kiểu dấu ngăn nghìn |
 | | `FOREIGN_CURRENCY` | `currency` | Không phải VND |
 | File | `ENCODING_GUESSED` | `encoding` | Bảng mã cũ, dấu tiếng Việt có thể sai |
-| | `CSV_UNCLOSED_QUOTE` | | CSV thiếu dấu ngoặc kép đóng, có thể thiếu dòng |
+| | `CSV_UNCLOSED_QUOTE` | | CSV thiếu dấu ngoặc kép đóng, hoặc dòng cuối bị cắt dở; có thể thiếu dòng |
 | | `COLUMNS_TRUNCATED` | `limit` | Có ô ngoài cột thứ 256 |
 
 ## 5. Lý do bỏ dòng (`skipped[].reason`)
@@ -158,7 +161,7 @@ Mức `info` không ảnh hưởng `status`. Mức `check` làm kết quả khô
 
 | Mã | Nghĩa |
 |---|---|
-| `BAD_AMOUNT` | Số tiền không rõ dạng, hoặc là ngoại tệ |
+| `BAD_AMOUNT` | Số tiền không rõ dạng, là ngoại tệ, hoặc bị trống trong khi số dư thay đổi |
 | `BAD_DATE` / `NO_DATE` | Có tiền nhưng ngày sai / thiếu ngày |
 | `COLUMN_COUNT` | CSV: dòng nhiều ô hơn tiêu đề, thường do `50,000` không có ngoặc kép |
 | `BOTH_SIDES` | Cả nợ và có đều khác 0 |
@@ -239,7 +242,7 @@ export async function importStatement(file, { ui, store }) {
 
 **Khoá chống trùng (`key`):**
 
-- Gồm: `account`, mã giao dịch, ngày, số tiền có dấu, số dư. Thiếu mã thì dùng mô tả thay cho mã.
+- Gồm: `account`, mã giao dịch, ngày, số tiền có dấu, số dư. Thiếu mã thì dùng mô tả thay cho mã. Mã toàn chữ số được bỏ số 0 ở đầu; phần dài quá 120 ký tự được rút gọn kèm mã băm.
 - Hai dòng giống hệt nhau trong một file được thêm `#2`, `#3`. Vì vậy phải gọi lại `parseStatement` với `account` mới; không tự dựng khoá bằng `dedupeKey`, hàm này không thêm hậu tố đó.
 - `account` phải là giá trị bất biến như `wallet.uid`. Nếu dùng số đọc từ file, bản XLSX và bản CSV của cùng tài khoản có thể cho hai khoá khác nhau.
 - **Chưa quyết định:** hợp đồng dữ liệu hiện tại (`docs/API.md`) chưa có trường lưu khoá. Cần chọn chỗ lưu, và quyết định giao dịch trong thùng rác có được tính là đã nhập hay không.
@@ -275,13 +278,14 @@ Trong bảng, `{…}` là tham số. Nên định dạng tiền trước khi ch�
 | `TOTALS_MISMATCH` | Tổng tiền ra/vào không khớp dòng tổng trong file. | Money out/in doesn't match the totals in the file. |
 | `NOT_VERIFIED` | File không có đủ số dư để tự kiểm tra. Hãy xem kỹ vài dòng trước khi nhập. | There isn't enough balance information to check this file. Look over a few rows before importing. |
 | `NOT_VERIFIED`, `reason: 'MIXED_WALLETS'` | Số dư trong file MoMo lẫn giữa ví và Túi Thần Tài nên không tự kiểm tra được. Hãy xem kỹ trước khi nhập. | Balances in MoMo files mix the wallet and Túi Thần Tài, so they can't be checked. Look over the rows before importing. |
+| `NOT_VERIFIED`, `reason: 'BALANCE_GAPS'` | {count} giao dịch không có số dư đi kèm nên chưa kiểm tra được. Hãy xem kỹ dòng đầu và dòng cuối. | {count} transactions couldn't be checked against a balance. Look closely at the first and last rows. |
 | `BALANCE_UNREADABLE` | {count} dòng có số dư không đọc được. | The balance couldn't be read on {count} rows. |
 | `NO_TABLE_FOUND` | Chưa tự nhận ra bảng giao dịch. Hãy chỉ giúp cột ngày và cột tiền. | The transaction table wasn't recognised. Point out the date and amount columns. |
 | `COLUMNS_INFERRED` | Tên cột lạ nên cột tiền được suy từ số dư. Hãy kiểm tra tiền vào/ra. | The column names were unfamiliar, so the amount columns were worked out from the balances. Check money in/out. |
 | `DEBIT_CREDIT_SWAPPED` | Theo số dư, hai cột nợ và có trong file bị đảo nhãn. Đã đổi lại; hãy kiểm tra. | According to the balances, the debit and credit labels are swapped. They were switched back; please check. |
 | `SIGN_INVERTED` | Theo số dư, dấu của số tiền bị đảo. Đã đổi lại; hãy kiểm tra. | According to the balances, the amount signs are reversed. They were flipped; please check. |
 | `DIRECTION_FROM_BALANCE` | File không ghi tiền vào hay ra. {count} giao dịch được xác định theo số dư. | The file doesn't say whether money came in or went out. {count} transactions were worked out from the balances. |
-| `OTHER_TABLES` | File còn bảng giao dịch ở sheet khác. Lần này chỉ đọc một sheet. | Other sheets also contain transactions. Only one sheet was read. |
+| `OTHER_TABLES` | File còn bảng giao dịch khác (sheet khác hoặc tài khoản khác). Lần này chỉ đọc một bảng. | This file has other transaction tables (another sheet or account). Only one table was read. |
 | `NEGATIVE_IN_COLUMN` | Có số âm trong cột tiền ra/vào, được hiểu là khoản hoàn lại. | Some money out/in values are negative. They were treated as reversals. |
 | `FEE_COLUMNS_IGNORED` | {count} giao dịch có phí hoặc thuế ở cột riêng, chưa được cộng vào. | {count} transactions have fees or tax in a separate column, not included in the amount. |
 | `ROWS_UNREADABLE` | Có dòng không đọc được nên chưa được nhập. Xem danh sách bên dưới. | Some rows couldn't be read and won't be imported. See the list below. |
@@ -292,6 +296,9 @@ Trong bảng, `{…}` là tham số. Nên định dạng tiền trước khi ch�
 | `POSSIBLE_INTERNAL_PAIR` | Dòng {row} có thể là tiền chuyển qua lại với Túi Thần Tài, bị ghi hai lần. | Row {row} may be a transfer to or from Túi Thần Tài that is listed twice. |
 | `DATE_ORDER_SUSPECT` | File có thể ghi tháng trước ngày. Hãy chọn đúng thứ tự ngày/tháng. | This file may put the month before the day. Choose the correct date order. |
 | `MIXED_DATE_TYPES` | Cột ngày có hai kiểu dữ liệu. Excel có thể đã đảo ngày và tháng; nên dùng file gốc từ ngân hàng. | The date column mixes two formats. Excel may have swapped days and months; use the original file from your bank. |
+| `EXCEL_DATES_SUSPECT` | Có vẻ Excel đã đảo ngày và tháng trong file này. Hãy dùng file gốc tải từ ngân hàng. | Excel appears to have swapped days and months in this file. Use the original file from your bank. |
+| `OUTSIDE_PERIOD` | {count} giao dịch có ngày nằm ngoài kỳ sao kê ({from} – {to}). Hãy kiểm tra ngày. | {count} transactions are dated outside the statement period ({from} – {to}). Check the dates. |
+| `AMOUNTS_TINY` | Mọi số tiền đều dưới 1.000 đồng. Có thể Excel đã làm mất ba số 0; hãy dùng file gốc tải từ ngân hàng. | Every amount is under 1,000 đồng. Excel may have dropped three zeros; use the original file from your bank. |
 | `DATE_SERIAL_GUESSED` | Ngày trong file là dạng số và đã được quy đổi. Hãy kiểm tra lại ngày. | Dates were stored as numbers and have been converted. Check them. |
 | `FUTURE_DATES` | {count} giao dịch có ngày ở tương lai. Hãy kiểm tra thứ tự ngày/tháng. | {count} transactions are dated in the future. Check the day/month order. |
 | `MIXED_SEPARATORS` | File dùng cả dấu chấm và dấu phẩy để ngăn hàng nghìn. Hãy kiểm tra số tiền. | The file uses more than one thousands separator. Check the amounts. |
@@ -343,6 +350,8 @@ Khi `balance.status === 'verified'`, có thể hiện: "Đã đối chiếu, s�
 | `EMPTY` | Chưa có nội dung tin. | There's no message text. |
 | `OTP` | Đây là tin chứa mã xác thực, không phải giao dịch. Đừng chia sẻ mã này. | This message contains a verification code, not a transaction. Don't share the code. |
 | `FAILED` | Tin báo giao dịch không thành công. | This message says the transaction failed. |
+| `REQUEST` | Tin này nhắc hoặc yêu cầu thanh toán, tiền chưa chuyển. | This message asks for a payment. No money has moved yet. |
+| `FOREIGN_CURRENCY` | Tin này không phải tiền đồng. Hãy đổi ra VND rồi nhập tay. | This message isn't in VND. Convert it and enter it by hand. |
 | `PROMOTION` | Tin này giống quảng cáo, không phải giao dịch. | This looks like a promotion, not a transaction. |
 | `NO_AMOUNT` | Không tìm thấy số tiền trong tin. | No amount was found in this message. |
 | `NO_DIRECTION` | Không rõ tiền vào hay tiền ra. Hãy nhập tay. | It's unclear whether money came in or went out. Enter it by hand. |
@@ -358,14 +367,15 @@ Khi `balance.status === 'verified'`, có thể hiện: "Đã đối chiếu, s�
 - **Một cột tiền toàn số dương, không cột chiều, không số dư:** không đoán, trả `mapping`.
 - **Tiền lẻ và ngoại tệ:** dòng có phần lẻ bị bỏ kèm lý do. File ngoại tệ có số chẵn vẫn trả giao dịch kèm `FOREIGN_CURRENCY`.
 - **Ngày:** luôn đọc ngày trước tháng, trừ khi `dateOrder: 'mdy'`. Không có giờ thì `time` là `null`.
-- **Tin có chữ OTP** vẫn được nhận nếu có cả số tiền có dấu lẫn số dư.
+- **Tin có chữ OTP** chỉ được nhận khi chữ đó nằm trong nội dung chuyển khoản (sau `ND:`, `Ref`…) và tin có cả số tiền có dấu lẫn số dư.
+- **Không có số dư đầu kỳ:** chuỗi số dư không kiểm được số tiền của giao dịch cũ nhất, nhưng kết quả vẫn có thể là `ready`. Riêng khi số tiền đó đúng bằng số dư (có thể là số dư mang sang) thì là `BALANCE_GAPS`.
 
 ## 10. Lưu ý khi nối giao diện
 
 - **Chặn ngoại tệ:** khi có `FOREIGN_CURRENCY`, giao diện nên khoá nút nhập, vì 50 USD sẽ thành 50 đồng.
 - **Web Worker:** Worker không có `DOMParser`. Nếu chạy trong Worker và gặp `NO_HTML_PARSER`, hãy gọi lại ở luồng chính.
 - **Thời gian:** trên máy phát triển, 200.000 dòng mất 2,2–3,1 giây (CSV) và 3,8–5,4 giây (XLSX) trong Node; XLSX 50.000 dòng mất 0,67 giây trong Chrome. Chưa đo trên điện thoại.
-- **Thiếu dòng không phát hiện được:** CSV bị cắt đúng cuối dòng và không có số dư cuối kỳ hay dòng tổng vẫn có thể là `ready`. Nên hiện khoảng ngày và số giao dịch để người dùng tự đối chiếu.
+- **Thiếu dòng không phát hiện được:** nếu file không ghi số dư đầu kỳ, cuối kỳ hay dòng tổng thì việc xoá giao dịch đầu hoặc cuối không để lại dấu vết. CSV bị cắt đúng cuối dòng và không có số dư cuối kỳ hay dòng tổng vẫn có thể là `ready`. Nên hiện khoảng ngày và số giao dịch để người dùng tự đối chiếu.
 - **Độ dài ghi chú:** `description` và `rawDescription` có thể dài hơn 500 ký tự (`MAX_NOTE`).
 - **Nội dung từ file là dữ liệu không tin cậy:** phải chèn bằng `textContent`, không dùng `innerHTML`.
 - **Chuyển khoản giữa hai ví của mình** hiện ra là một khoản chi và một khoản thu. Thư viện không nhận ra.

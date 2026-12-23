@@ -10,11 +10,14 @@ import { parseAmount, parseDate } from './values.js';
 function chain(items, order, opening) {
   const n = items.length;
   let prev = order === 'desc' && opening === null ? null : opening;
-  let pending = 0, checked = 0, matched = 0, first = null, last = null;
+  // `lead`, `tail`: số dòng đứng trước số dư đầu tiên và sau số dư cuối cùng, tức không mắt xích nào kiểm được.
+  let pending = 0, checked = 0, matched = 0, first = null, last = null, lead = 0, tail = 0, fromZero = false;
   for (let k = 0; k < n; k++) {
     const x = items[order === 'desc' ? n - 1 - k : k];
     pending += x.signed;
-    if (x.balance === null) continue;
+    if (x.balance === null) { tail++; continue; }
+    if (prev === null) { lead = tail; fromZero = pending === x.balance; }
+    tail = 0;
     if (prev !== null) {
       checked++;
       if (prev + pending === x.balance) matched++;
@@ -22,20 +25,27 @@ function chain(items, order, opening) {
     }
     prev = x.balance; last = x.balance; pending = 0;
   }
-  return { order, checked, matched, first, last: last === null ? null : last + pending };
+  return { order, checked, matched, first, last: last === null ? null : last + pending, lead, tail, fromZero };
 }
 
-/** File xếp ngày một chiều nhưng trong ngày lại chiều kia: mỗi số dư trước phải là số dư sau của một dòng khác. */
-function unordered(items) {
+/**
+ * File xếp ngày một chiều nhưng trong ngày lại chiều kia: mỗi số dư trước phải là số dư sau của một dòng khác.
+ * Đúng một dòng không có dòng đứng trước, và số dư trước của nó phải bằng số dư đầu kỳ nếu biết;
+ * thiếu điều kiện này thì file mất giao dịch đầu tiên vẫn "khớp".
+ */
+function unordered(items, opening) {
   if (items.length < 4 || items.some((x) => x.balance === null)) return null;
   const after = new Map();
   for (const x of items) after.set(x.balance, (after.get(x.balance) ?? 0) + 1);
-  let matched = 0;
+  const heads = [];
   for (const x of items) {
     const before = x.balance - x.signed, n = after.get(before) ?? 0;
-    if (n > 0) { matched++; after.set(before, n - 1); }
+    if (n > 0) after.set(before, n - 1); else heads.push(before);
   }
-  return matched >= items.length - 1 ? { order: 'mixed', checked: items.length - 1, matched: items.length - 1, first: null, last: null } : null;
+  if (heads.length > 1 || (heads.length && opening !== null && heads[0] !== opening)) return null;
+  if (!heads.length && opening !== null && !items.some((x) => x.balance === opening)) return null;
+  const last = heads.length ? [...after].find(([, n]) => n > 0)[0] : opening;
+  return { order: 'mixed', checked: items.length - 1, matched: items.length - 1, first: null, last, lead: 0, tail: 0 };
 }
 
 const ratio = (x) => (x.checked ? x.matched / x.checked : 0);
@@ -45,7 +55,7 @@ export function reconcile(items, opening) {
   // Bằng nhau thì theo chiều ngày trong file.
   const trend = items.length ? Math.sign((items.at(-1).when > items[0].when) - (items.at(-1).when < items[0].when)) : 0;
   const best = ratio(desc) > ratio(asc) || (ratio(desc) === ratio(asc) && trend < 0) ? desc : asc;
-  if (best.checked && best.matched < best.checked) return unordered(items) ?? best;
+  if (best.checked && best.matched < best.checked) return unordered(items, opening) ?? best;
   return best;
 }
 

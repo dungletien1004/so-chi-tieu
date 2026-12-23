@@ -127,9 +127,10 @@ const isData = (row) => row.cells.some((v) => typeof v === 'number' || (v && typ
 
 export const HEADER_SCAN = 60;
 
-/** Tìm tiêu đề trong một sheet. Trả `{ at, count, columns, scores, fees, total, complete }` (kể cả khi chưa đủ cột) hoặc null. */
+/** Tìm tiêu đề trong một sheet. Trả `{ at, count, columns, scores, fees, total, complete, earlier }` (kể cả khi chưa đủ cột) hoặc null. */
 export function findHeader(rows) {
   let best = null;
+  const complete = [];
   const n = Math.min(rows.length, HEADER_SCAN);
   for (let i = 0; i < n; i++) {
     if (isData(rows[i])) continue;
@@ -141,8 +142,11 @@ export function findHeader(rows) {
       const two = evaluate([rows[i], next]);
       if ((two.complete && !one.complete) || (two.complete === one.complete && two.total - 0.5 > one.total)) pick = { ...two, at: i, count: 2 };
     }
+    if (pick.complete) complete.push(i);
     if (!best || (pick.complete && !best.complete) || (pick.complete === best.complete && pick.total > best.total)) best = pick;
   }
+  // Còn một bảng khác nằm trước bảng được chọn (file nhiều tài khoản): không được bỏ qua âm thầm.
+  if (best) best.earlier = complete.some((i) => i < best.at && rows.slice(i + 1, best.at).some((row) => row.cells.some((v) => parseDate(v)?.date) && isData(row)));
   return best;
 }
 

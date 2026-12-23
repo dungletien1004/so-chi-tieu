@@ -1,6 +1,6 @@
 // Service worker: phục vụ app shell từ cache để chạy offline.
 // VERSION là mã băm nội dung các file trong SHELL. Sửa file xong thì chạy: node test-frontend/stamp-sw.mjs
-const VERSION = '776ab7074fd1';
+const VERSION = '91cf3d0449f9';
 const SHELL = [
   './',
   './css/app.css',

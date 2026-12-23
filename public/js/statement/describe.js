@@ -1,5 +1,13 @@
 // Làm sạch mô tả để hiển thị và đoán danh mục. Bản gốc luôn được giữ riêng.
-const tidy = (s) => s.replace(/\s+/g, ' ').replace(/^[\s.,;:|_-]+|[\s.,;:|_-]+$/g, '').trim();
+const EDGE = ' .,;:|_-';
+/** Gộp khoảng trắng, bỏ dấu câu ở hai đầu. Cắt bằng vòng lặp: biểu thức `[...]+$` chạy bậc hai trên mô tả toàn dấu câu. */
+const tidy = (text) => {
+  const s = text.replace(/\s+/g, ' ');
+  let a = 0, b = s.length;
+  while (a < b && EDGE.includes(s[a])) a++;
+  while (b > a && EDGE.includes(s[b - 1])) b--;
+  return s.slice(a, b);
+};
 const JUNK = /\b[0-9A-Za-z]{6,}\b/g;
 /** Bỏ chuỗi số dài và mã trộn chữ số. */
 const strip = (s) => tidy(s.replace(/\bFT\d{4,}(?:\\[A-Z]{2,5})?/g, ' ').replace(JUNK, (w) => {
